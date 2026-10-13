@@ -361,8 +361,9 @@ policy rather than just the primary transport's native-redelivery capability.
 must be UTF-8 strings. The JSON encoder uses Base64 for non-UTF-8 bodies and
 sets `goso.body.base64` to `"true"`. A body already marked this way passes
 through unchanged. The JSON decoder restores the bytes and removes the marker
-before payload decoding. This applies to individual messages, aggregates and
-retries.
+before payload decoding. It rejects malformed Base64 and marker values other
+than `"true"`. Unmarked strings remain unchanged even if they look like Base64.
+These rules apply to individual messages, aggregate children and retries.
 
 ## Related packages
 - `pkg/cloud/aws/sqs`, `sns`, `kinesis` - AWS transport clients
