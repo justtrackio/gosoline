@@ -68,7 +68,7 @@ func (tc aggregatorTestCase) run(t *testing.T) {
 				stream.AttributeAggregateCount: strconv.Itoa(flush.MessageCount),
 			}, flush.Attributes)
 
-			compressed, err := stdbase64.StdEncoding.DecodeString(flush.Body)
+			compressed, err := base64.Decode(flush.Body)
 			require.NoError(t, err)
 			assert.Equal(t, stdbase64.StdEncoding.EncodedLen(len(compressed)), len(flush.Body))
 			reader, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -87,7 +87,7 @@ func (tc aggregatorTestCase) run(t *testing.T) {
 		return
 	}
 
-	assert.Len(t, flushes, len(tc.flushes))
+	require.Len(t, flushes, len(tc.flushes))
 
 	expectedFlushes := make([]stream.AggregateFlush, len(tc.flushes))
 	for i, expectedFlush := range tc.flushes {
@@ -137,7 +137,7 @@ func (f expectedFlush) encode(compression stream.CompressionType) stream.Aggrega
 
 	return stream.AggregateFlush{
 		Attributes:   attributes,
-		Body:         string(body),
+		Body:         body,
 		MessageCount: len(f.messages),
 	}
 }
@@ -150,7 +150,7 @@ func mkTestMessage(t *testing.T, body any, attributes map[string]string) *stream
 
 	return &stream.Message{
 		Attributes: attributes,
-		Body:       string(bodyBytes),
+		Body:       bodyBytes,
 	}
 }
 

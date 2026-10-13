@@ -223,7 +223,11 @@ func (i *profileInput) Run(ctx context.Context, process stream.InputProcess) err
 		if record.event != "" {
 			attributes["type"] = record.event
 		}
-		i.acks = append(i.acks, process(ctx, &stream.Message{Body: record.body, Attributes: attributes}))
+		ack := process(ctx, &stream.Message{
+			Body:       []byte(record.body),
+			Attributes: attributes,
+		})
+		i.acks = append(i.acks, ack)
 	}
 
 	return nil
@@ -341,7 +345,7 @@ func assertProfileRetries(t *testing.T, records []profileRecord, acks []bool, re
 		assert.Equal(t, 300, request.DelaySeconds)
 		var message stream.Message
 		require.NoError(t, json.Unmarshal([]byte(request.MessageBody), &message))
-		assert.Equal(t, record.body, message.Body)
+		assert.Equal(t, []byte(record.body), message.Body)
 		assert.Equal(t, record.model, message.Attributes["modelId"])
 		assert.Equal(t, record.version, message.Attributes["version"])
 		assert.Equal(t, record.event, message.Attributes["type"])

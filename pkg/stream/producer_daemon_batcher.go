@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/justtrackio/gosoline/pkg/encoding/json"
@@ -72,7 +73,7 @@ func NewProducerDaemonBatcherWithoutJsonEncoding(settings ProducerDaemonSettings
 }
 
 func (b *producerDaemonBatcher) Append(msg *Message) ([]WritableMessage, error) {
-	body := []byte(msg.Body)
+	var body []byte
 
 	if b.withJsonEncoding {
 		encodedMessage, err := json.Marshal(msg)
@@ -81,6 +82,9 @@ func (b *producerDaemonBatcher) Append(msg *Message) ([]WritableMessage, error) 
 		}
 
 		body = encodedMessage
+	} else {
+		// The caller can reuse the raw payload as soon as Write returns.
+		body = bytes.Clone(msg.Body)
 	}
 
 	var result []WritableMessage = nil

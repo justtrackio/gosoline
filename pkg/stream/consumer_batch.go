@@ -313,7 +313,7 @@ func (c *BatchConsumer) collect(ctx context.Context, message batchMessage) int {
 			attributes[AttributeEncoding] = EncodingJson.String()
 			delete(attributes, AttributeCompression)
 			retryMessage = Message{
-				Body:       string(body),
+				Body:       body,
 				Attributes: attributes,
 			}
 		}

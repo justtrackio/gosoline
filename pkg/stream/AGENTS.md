@@ -357,13 +357,17 @@ Model selection, nil-model and decoding failures follow the same retry policy as
 callback failures. Aggregate panic recovery uses the effective aggregate retry
 policy rather than just the primary transport's native-redelivery capability.
 
-`Message` JSON envelopes use `attributes` and `body`. Attribute keys and values
-must be UTF-8 strings. The JSON encoder uses Base64 for non-UTF-8 bodies and
-sets `goso.body.base64` to `"true"`. A body already marked this way passes
-through unchanged. The JSON decoder restores the bytes and removes the marker
-before payload decoding. It rejects malformed Base64 and marker values other
-than `"true"`. Unmarked strings remain unchanged even if they look like Base64.
-These rules apply to individual messages, aggregate children and retries.
+`Message.Body` contains raw bytes. Direct `Message` literals must supply a
+`[]byte`. String-based helpers such as `NewMessage` still accept strings.
+Kafka uses raw body bytes. JSON envelopes carry UTF-8 bodies as plain strings.
+The encoder uses Base64 for non-UTF-8 bodies and sets `goso.body.base64` to
+`"true"` on a copy of the attributes. Already marked bodies pass through
+unchanged. Attribute keys and values must be valid UTF-8.
+
+The decoder removes the marker, rejects malformed Base64 and invalid marker
+values, and reads unmarked strings literally. Missing and null bodies decode
+to nil. An empty string decodes to a non-nil empty slice. These rules apply
+to individual messages, aggregate children and retries.
 
 ## Related packages
 - `pkg/cloud/aws/sqs`, `sns`, `kinesis` - AWS transport clients

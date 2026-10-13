@@ -12,6 +12,7 @@ import (
 	"github.com/justtrackio/gosoline/pkg/cfg"
 	"github.com/justtrackio/gosoline/pkg/clock"
 	"github.com/justtrackio/gosoline/pkg/coffin"
+	"github.com/justtrackio/gosoline/pkg/funk"
 	"github.com/justtrackio/gosoline/pkg/kernel"
 	"github.com/justtrackio/gosoline/pkg/log"
 	"github.com/justtrackio/gosoline/pkg/metric"
@@ -368,11 +369,7 @@ func (d *producerDaemon) applyAggregation(ctx context.Context, batch []WritableM
 		for _, readyMessage := range readyMessages {
 			d.writeMetricAggregateSize(ctx, readyMessage.MessageCount)
 
-			message := BuildAggregateMessage(readyMessage.Body, d.settings.MessageAttributes, readyMessage.Attributes)
-			if !d.supportsAggregation {
-				message = NewMessage(readyMessage.Body, d.settings.MessageAttributes, readyMessage.Attributes)
-			}
-
+			message := buildFlushedMessage(readyMessage.Body, d.supportsAggregation, d.settings.MessageAttributes, readyMessage.Attributes)
 			result = append(result, message)
 		}
 	}
@@ -394,11 +391,7 @@ func (d *producerDaemon) flushAggregate(ctx context.Context) ([]*Message, error)
 
 		d.writeMetricAggregateSize(ctx, aggregate.MessageCount)
 
-		message := BuildAggregateMessage(aggregate.Body, d.settings.MessageAttributes, aggregate.Attributes)
-		if !d.supportsAggregation {
-			message = NewMessage(aggregate.Body, d.settings.MessageAttributes, aggregate.Attributes)
-		}
-
+		message := buildFlushedMessage(aggregate.Body, d.supportsAggregation, d.settings.MessageAttributes, aggregate.Attributes)
 		messages = append(messages, message)
 	}
 
@@ -556,10 +549,19 @@ func getProducerDaemonDefaultMetrics(name string) metric.Data {
 	}
 }
 
+// BuildAggregateMessage marks an encoded batch of messages as an aggregate.
 func BuildAggregateMessage(aggregateBody string, attributes ...map[string]string) *Message {
-	attributes = append(attributes, map[string]string{
-		AttributeAggregate: strconv.FormatBool(true),
-	})
+	return buildFlushedMessage([]byte(aggregateBody), true, attributes...)
+}
 
-	return NewMessage(aggregateBody, attributes...)
+func buildFlushedMessage(body []byte, aggregate bool, attributes ...map[string]string) *Message {
+	msg := &Message{
+		Attributes: funk.MergeMaps(attributes...),
+		Body:       body,
+	}
+	if aggregate {
+		msg.Attributes[AttributeAggregate] = strconv.FormatBool(true)
+	}
+
+	return msg
 }

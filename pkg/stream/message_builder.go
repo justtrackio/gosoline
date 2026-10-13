@@ -38,7 +38,7 @@ func GetCompressionAttribute(attributes map[string]string) *CompressionType {
 func NewMessage(body string, attributes ...map[string]string) *Message {
 	msg := &Message{
 		Attributes: funk.MergeMaps(attributes...),
-		Body:       body,
+		Body:       []byte(body),
 	}
 
 	return msg
