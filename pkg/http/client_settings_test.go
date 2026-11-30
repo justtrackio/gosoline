@@ -16,32 +16,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWithSettings(t *testing.T) {
+func TestNewHttpClientWithSettings(t *testing.T) {
 	settings, err := http.UnmarshalClientSettings(cfg.New(), "default")
 	require.NoError(t, err)
 	settings.RequestTimeout = 100 * time.Millisecond
 	settings.TransportSettings.DialerSettings.Timeout = 20 * time.Millisecond
 
 	tests := []struct {
-		name    string
-		invalid bool
-		options []http.Option
-		request time.Duration
-		dial    time.Duration
+		name     string
+		invalid  bool
+		settings *http.Settings
+		options  []http.Option
+		request  time.Duration
+		dial     time.Duration
 	}{
 		{name: "configuration without settings", request: 30 * time.Millisecond, dial: 40 * time.Millisecond},
-		{name: "settings override configuration and environment", options: []http.Option{
-			http.WithSettings(settings),
-		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
-		{name: "settings bypass invalid configuration", invalid: true, options: []http.Option{
-			http.WithSettings(settings),
-		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
-		{name: "last settings wins", options: []http.Option{
-			http.WithSettings(http.Settings{}), http.WithSettings(settings),
-		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
-		{name: "zero settings preserved", options: []http.Option{http.WithSettings(http.Settings{})}},
-		{name: "dialer options apply after settings", options: []http.Option{
-			http.WithDialerTimeout(10 * time.Millisecond), http.WithSettings(settings),
+		{
+			name: "settings override configuration and environment", settings: &settings,
+			request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout,
+		},
+		{
+			name: "settings bypass invalid configuration", invalid: true, settings: &settings,
+			request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout,
+		},
+		{name: "zero settings preserved", settings: &http.Settings{}},
+		{name: "dialer options apply after settings", settings: &settings, options: []http.Option{
+			http.WithDialerTimeout(10 * time.Millisecond),
 		}, request: settings.RequestTimeout, dial: 10 * time.Millisecond},
 	}
 
@@ -71,7 +71,18 @@ func TestWithSettings(t *testing.T) {
 
 				return nil
 			}))
-			client, err := http.ProvideHttpClient(appctx.WithContainer(t.Context()), config, logger, "named", options...)
+			clientCtx := appctx.WithContainer(t.Context())
+			var client http.Client
+			var err error
+			if tt.settings == nil {
+				client, err = http.ProvideHttpClient(clientCtx, config, logger, "named", options...)
+			} else {
+				client, err = http.NewHttpClientWithSettings(clientCtx, config, logger, "named", *tt.settings, options...)
+				require.NoError(t, err)
+				other, otherErr := http.NewHttpClientWithSettings(clientCtx, config, logger, "named", *tt.settings, options...)
+				require.NoError(t, otherErr)
+				assert.NotSame(t, client, other)
+			}
 			require.NoError(t, err)
 
 			server := httptest.NewServer(netHttp.HandlerFunc(func(_ netHttp.ResponseWriter, r *netHttp.Request) {

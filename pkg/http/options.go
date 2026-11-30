@@ -17,18 +17,9 @@ type (
 )
 
 type Option struct {
-	Settings        *Settings
 	ClientOption    ClientOption
 	DialerOption    DialerOption
 	TransportOption TransportOption
-}
-
-// WithSettings supplies the complete HTTP client settings instead of reading them
-// from configuration. No defaults are applied; zero values are preserved.
-// If supplied multiple times, the last settings value is used. Client, dialer,
-// and transport options are still applied after these settings.
-func WithSettings(settings Settings) Option {
-	return Option{Settings: &settings}
 }
 
 func WithClientOption(option ClientOption) Option {
@@ -49,11 +40,8 @@ func WithTransportOption(option TransportOption) Option {
 	}
 }
 
-func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption, settings *Settings) {
+func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption) {
 	for _, option := range options {
-		if option.Settings != nil {
-			settings = option.Settings
-		}
 		if option.ClientOption != nil {
 			clientOptions = append(clientOptions, option.ClientOption)
 		}
@@ -65,7 +53,7 @@ func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOpt
 		}
 	}
 
-	return clientOptions, dialerOptions, transportOptions, settings
+	return clientOptions, dialerOptions, transportOptions
 }
 
 // WithUrlValidator installs a custom UrlValidator on the client. When set, it

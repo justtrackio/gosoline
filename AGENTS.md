@@ -110,11 +110,11 @@ Operate in this repository as the maintainer of the **gosoline** application fra
 | `grpcserver/` | gRPC server support |
 | `kafka/` | Kafka integration (topics, consumer groups) |
 
-HTTP clients accept `WithSettings(settings)` to use a complete settings value instead
-of unmarshalling HTTP client configuration. Callers supply all defaults themselves;
-zero values are preserved and the last `WithSettings` option wins. Client, dialer,
-and transport options still apply afterward. Without `WithSettings`, configuration
-resolution is unchanged.
+`NewHttpClientWithSettings` constructs a fresh HTTP client from complete settings,
+without reading HTTP client configuration. Callers supply defaults; zero values are
+preserved. Existing client, dialer, and transport options apply afterward.
+`ProvideHttpClient` still reads configuration and caches clients by name, delegating
+construction to `NewHttpClientWithSettings`.
 
 ### Observability
 | Package | Purpose |
