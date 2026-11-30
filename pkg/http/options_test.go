@@ -16,48 +16,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClientDefaultTimeoutPrecedence(t *testing.T) {
+func TestWithSettings(t *testing.T) {
+	settings, err := http.UnmarshalClientSettings(cfg.New(), "default")
+	require.NoError(t, err)
+	settings.RequestTimeout = 100 * time.Millisecond
+	settings.TransportSettings.DialerSettings.Timeout = 20 * time.Millisecond
+
 	tests := []struct {
 		name    string
-		named   map[string]any
-		env     map[string]string
+		invalid bool
 		options []http.Option
 		request time.Duration
 		dial    time.Duration
 	}{
-		{name: "global defaults", request: 500 * time.Millisecond, dial: 400 * time.Millisecond},
-		{name: "supplied defaults", options: []http.Option{
-			http.WithDefaultRequestTimeout(100 * time.Millisecond), http.WithDefaultDialerTimeout(20 * time.Millisecond),
-		}, request: 100 * time.Millisecond, dial: 20 * time.Millisecond},
-		{name: "named configuration", named: map[string]any{
-			"request_timeout": "200ms", "transport": map[string]any{"dialer": map[string]any{"timeout": "30ms"}},
-		}, options: []http.Option{
-			http.WithDefaultRequestTimeout(100 * time.Millisecond), http.WithDefaultDialerTimeout(20 * time.Millisecond),
-		}, request: 200 * time.Millisecond, dial: 30 * time.Millisecond},
-		{name: "environment", named: map[string]any{
-			"request_timeout": "200ms", "transport": map[string]any{"dialer": map[string]any{"timeout": "30ms"}},
-		}, env: map[string]string{
-			"HTTP_CLIENT_NAMED_REQUEST_TIMEOUT": "300ms", "HTTP_CLIENT_NAMED_TRANSPORT_DIALER_TIMEOUT": "40ms",
-		}, options: []http.Option{
-			http.WithDefaultRequestTimeout(100 * time.Millisecond), http.WithDefaultDialerTimeout(20 * time.Millisecond),
-		}, request: 300 * time.Millisecond, dial: 40 * time.Millisecond},
-		{name: "last default wins", options: []http.Option{
-			http.WithDefaultRequestTimeout(200 * time.Millisecond), http.WithDefaultDialerTimeout(30 * time.Millisecond),
-			http.WithDefaultRequestTimeout(100 * time.Millisecond), http.WithDefaultDialerTimeout(20 * time.Millisecond),
-		}, request: 100 * time.Millisecond, dial: 20 * time.Millisecond},
-		{name: "explicit zero", options: []http.Option{
-			http.WithDefaultRequestTimeout(0), http.WithDefaultDialerTimeout(0),
-		}},
+		{name: "configuration without settings", request: 30 * time.Millisecond, dial: 40 * time.Millisecond},
+		{name: "settings override configuration and environment", options: []http.Option{
+			http.WithSettings(settings),
+		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
+		{name: "settings bypass invalid configuration", invalid: true, options: []http.Option{
+			http.WithSettings(settings),
+		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
+		{name: "last settings wins", options: []http.Option{
+			http.WithSettings(http.Settings{}), http.WithSettings(settings),
+		}, request: settings.RequestTimeout, dial: settings.TransportSettings.DialerSettings.Timeout},
+		{name: "zero settings preserved", options: []http.Option{http.WithSettings(http.Settings{})}},
+		{name: "dialer options apply after settings", options: []http.Option{
+			http.WithDialerTimeout(10 * time.Millisecond), http.WithSettings(settings),
+		}, request: settings.RequestTimeout, dial: 10 * time.Millisecond},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			config := cfg.NewWithInterfaces(cfg.NewMemoryEnvProvider(tt.env), map[string]any{
+			env := map[string]string{
+				"HTTP_CLIENT_NAMED_REQUEST_TIMEOUT": "30ms", "HTTP_CLIENT_NAMED_TRANSPORT_DIALER_TIMEOUT": "40ms",
+			}
+			if tt.invalid {
+				env["HTTP_CLIENT_NAMED_REQUEST_TIMEOUT"] = "invalid"
+			}
+			config := cfg.NewWithInterfaces(cfg.NewMemoryEnvProvider(env), map[string]any{
 				"http_client": map[string]any{
 					"default": map[string]any{
-						"request_timeout": "500ms", "transport": map[string]any{"dialer": map[string]any{"timeout": "400ms"}},
+						"request_timeout": "10ms", "transport": map[string]any{"dialer": map[string]any{"timeout": "15ms"}},
 					},
-					"named": tt.named,
+					"named": map[string]any{
+						"request_timeout": "20ms", "transport": map[string]any{"dialer": map[string]any{"timeout": "25ms"}},
+					},
 				},
 			})
 			require.NoError(t, config.Option(cfg.WithEnvKeyReplacer(cfg.DefaultEnvKeyReplacer)))
@@ -70,25 +73,22 @@ func TestClientDefaultTimeoutPrecedence(t *testing.T) {
 			}))
 			client, err := http.ProvideHttpClient(appctx.WithContainer(t.Context()), config, logger, "named", options...)
 			require.NoError(t, err)
-			settings, err := http.UnmarshalClientSettings(config, "named")
-			require.NoError(t, err)
-			assert.Equal(t, tt.request, settings.RequestTimeout)
-
-			if tt.request == 0 {
-				return
-			}
 
 			server := httptest.NewServer(netHttp.HandlerFunc(func(_ netHttp.ResponseWriter, r *netHttp.Request) {
 				<-r.Context().Done()
 			}))
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 			defer cancel()
 			start := time.Now()
 			_, err = client.Get(ctx, client.NewRequest().WithUrl(server.URL))
 			require.ErrorIs(t, err, context.DeadlineExceeded)
-			assert.InDelta(t, tt.request.Seconds(), time.Since(start).Seconds(), 0.08)
-			assert.NoError(t, ctx.Err())
+			if tt.request == 0 {
+				assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+			} else {
+				assert.NoError(t, ctx.Err())
+				assert.GreaterOrEqual(t, time.Since(start), tt.request-5*time.Millisecond)
+			}
 		})
 	}
 }

@@ -311,9 +311,11 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 	if err != nil {
 		return nil, err
 	}
-	clientOptions, dialerOptions, transportOptions, settingsDefaults := partitionOptions(options)
-	settings, err := unmarshalClientSettings(config, name, settingsDefaults)
-	if err != nil {
+	clientOptions, dialerOptions, transportOptions, settingsOverride := partitionOptions(options)
+	var settings Settings
+	if settingsOverride != nil {
+		settings = *settingsOverride
+	} else if settings, err = UnmarshalClientSettings(config, name); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal client settings: %w", err)
 	}
 
@@ -821,10 +823,6 @@ func GetClientConfigKey(name string) string {
 }
 
 func UnmarshalClientSettings(config cfg.Config, name string) (Settings, error) {
-	return unmarshalClientSettings(config, name, nil)
-}
-
-func unmarshalClientSettings(config cfg.Config, name string, defaults []cfg.UnmarshalDefaults) (Settings, error) {
 	var settings Settings
 	var err error
 
@@ -835,8 +833,7 @@ func unmarshalClientSettings(config cfg.Config, name string, defaults []cfg.Unma
 	clientsKey := GetClientConfigKey(name)
 	defaultClientKey := GetClientConfigKey("default")
 
-	defaults = append([]cfg.UnmarshalDefaults{cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, ".")}, defaults...)
-	if settings, err = cfg.GetSettings[Settings](config, clientsKey, defaults...); err != nil {
+	if settings, err = cfg.GetSettings[Settings](config, clientsKey, cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, ".")); err != nil {
 		return Settings{}, fmt.Errorf("failed to unmarshal client settings for key '%s': %w", clientsKey, err)
 	}
 

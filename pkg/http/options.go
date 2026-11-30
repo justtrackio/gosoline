@@ -8,8 +8,6 @@ import (
 	"net/http"
 	netUrl "net/url"
 	"time"
-
-	"github.com/justtrackio/gosoline/pkg/cfg"
 )
 
 type (
@@ -19,22 +17,18 @@ type (
 )
 
 type Option struct {
-	SettingsDefault cfg.UnmarshalDefaults
+	Settings        *Settings
 	ClientOption    ClientOption
 	DialerOption    DialerOption
 	TransportOption TransportOption
 }
 
-// WithDefaultRequestTimeout supplies a request timeout default after
-// http_client.default, but before named client configuration and environment values.
-func WithDefaultRequestTimeout(timeout time.Duration) Option {
-	return Option{SettingsDefault: cfg.UnmarshalWithDefaultForKey("request_timeout", timeout)}
-}
-
-// WithDefaultDialerTimeout supplies a dial timeout default after
-// http_client.default, but before named client configuration and environment values.
-func WithDefaultDialerTimeout(timeout time.Duration) Option {
-	return Option{SettingsDefault: cfg.UnmarshalWithDefaultForKey("transport.dialer.timeout", timeout)}
+// WithSettings supplies the complete HTTP client settings instead of reading them
+// from configuration. No defaults are applied; zero values are preserved.
+// If supplied multiple times, the last settings value is used. Client, dialer,
+// and transport options are still applied after these settings.
+func WithSettings(settings Settings) Option {
+	return Option{Settings: &settings}
 }
 
 func WithClientOption(option ClientOption) Option {
@@ -55,10 +49,10 @@ func WithTransportOption(option TransportOption) Option {
 	}
 }
 
-func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption, settingsDefaults []cfg.UnmarshalDefaults) {
+func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption, settings *Settings) {
 	for _, option := range options {
-		if option.SettingsDefault != nil {
-			settingsDefaults = append(settingsDefaults, option.SettingsDefault)
+		if option.Settings != nil {
+			settings = option.Settings
 		}
 		if option.ClientOption != nil {
 			clientOptions = append(clientOptions, option.ClientOption)
@@ -71,7 +65,7 @@ func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOpt
 		}
 	}
 
-	return clientOptions, dialerOptions, transportOptions, settingsDefaults
+	return clientOptions, dialerOptions, transportOptions, settings
 }
 
 // WithUrlValidator installs a custom UrlValidator on the client. When set, it

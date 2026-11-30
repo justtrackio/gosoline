@@ -110,11 +110,11 @@ Operate in this repository as the maintainer of the **gosoline** application fra
 | `grpcserver/` | gRPC server support |
 | `kafka/` | Kafka integration (topics, consumer groups) |
 
-HTTP clients accept `WithDefaultRequestTimeout` and `WithDefaultDialerTimeout` options.
-Settings precedence, from lowest to highest, is struct defaults, `http_client.default`,
-these options, named-client configuration, and environment values. Repeated options use
-the last value; explicit zero values are preserved. Existing runtime options still apply
-after settings resolution.
+HTTP clients accept `WithSettings(settings)` to use a complete settings value instead
+of unmarshalling HTTP client configuration. Callers supply all defaults themselves;
+zero values are preserved and the last `WithSettings` option wins. Client, dialer,
+and transport options still apply afterward. Without `WithSettings`, configuration
+resolution is unchanged.
 
 ### Observability
 | Package | Purpose |
