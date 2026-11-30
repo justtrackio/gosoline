@@ -108,10 +108,15 @@ func (f *mmockFactory) configureContainer(settings *mmockSettings) *ContainerCon
 		Env:        map[string]string{"LOG_LEVEL": "ERROR"},
 		Files:      settings.Files,
 		PortBindings: PortBindings{
-			"admin": {ContainerPort: 8082, HostPort: settings.AdminPort, Protocol: "tcp"},
-			"main":  {ContainerPort: 8083, HostPort: settings.Port, Protocol: "tcp"},
+			"admin": {ContainerPort: 8081, HostPort: settings.AdminPort, Protocol: "tcp"},
+			"main":  {ContainerPort: 8080, HostPort: settings.Port, Protocol: "tcp"},
 		},
-		Cmd: []string{"-server-ip", "0.0.0.0", "-console-ip", "0.0.0.0", "-server-statistics=false", "-request-storage-capacity", "1000"},
+		Cmd: []string{
+			"-config-path", "/config",
+			"-server-ip", "0.0.0.0", "-server-port", "8080",
+			"-console-ip", "0.0.0.0", "-console-port", "8081",
+			"-server-statistics=false", "-request-storage-capacity", "1000",
+		},
 	}
 }
 
