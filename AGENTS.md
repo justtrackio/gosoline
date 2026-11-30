@@ -110,6 +110,12 @@ Operate in this repository as the maintainer of the **gosoline** application fra
 | `grpcserver/` | gRPC server support |
 | `kafka/` | Kafka integration (topics, consumer groups) |
 
+HTTP clients accept `WithDefaultRequestTimeout` and `WithDefaultDialerTimeout` options.
+Settings precedence, from lowest to highest, is struct defaults, `http_client.default`,
+these options, named-client configuration, and environment values. Repeated options use
+the last value; explicit zero values are preserved. Existing runtime options still apply
+after settings resolution.
+
 ### Observability
 | Package | Purpose |
 |---------|---------|

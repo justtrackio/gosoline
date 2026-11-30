@@ -8,6 +8,8 @@ import (
 	"net/http"
 	netUrl "net/url"
 	"time"
+
+	"github.com/justtrackio/gosoline/pkg/cfg"
 )
 
 type (
@@ -17,9 +19,22 @@ type (
 )
 
 type Option struct {
+	SettingsDefault cfg.UnmarshalDefaults
 	ClientOption    ClientOption
 	DialerOption    DialerOption
 	TransportOption TransportOption
+}
+
+// WithDefaultRequestTimeout supplies a request timeout default after
+// http_client.default, but before named client configuration and environment values.
+func WithDefaultRequestTimeout(timeout time.Duration) Option {
+	return Option{SettingsDefault: cfg.UnmarshalWithDefaultForKey("request_timeout", timeout)}
+}
+
+// WithDefaultDialerTimeout supplies a dial timeout default after
+// http_client.default, but before named client configuration and environment values.
+func WithDefaultDialerTimeout(timeout time.Duration) Option {
+	return Option{SettingsDefault: cfg.UnmarshalWithDefaultForKey("transport.dialer.timeout", timeout)}
 }
 
 func WithClientOption(option ClientOption) Option {
@@ -40,8 +55,11 @@ func WithTransportOption(option TransportOption) Option {
 	}
 }
 
-func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption) {
+func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOptions []DialerOption, transportOptions []TransportOption, settingsDefaults []cfg.UnmarshalDefaults) {
 	for _, option := range options {
+		if option.SettingsDefault != nil {
+			settingsDefaults = append(settingsDefaults, option.SettingsDefault)
+		}
 		if option.ClientOption != nil {
 			clientOptions = append(clientOptions, option.ClientOption)
 		}
@@ -53,7 +71,7 @@ func partitionOptions(options []Option) (clientOptions []ClientOption, dialerOpt
 		}
 	}
 
-	return clientOptions, dialerOptions, transportOptions
+	return clientOptions, dialerOptions, transportOptions, settingsDefaults
 }
 
 // WithUrlValidator installs a custom UrlValidator on the client. When set, it
