@@ -235,6 +235,10 @@ func (e *Environment) Mmock(name string) *MmockComponent {
 	return e.Component(componentMmock, name).(*MmockComponent)
 }
 
+func (e *Environment) Wiremock(name string) *wiremockComponent {
+	return e.Component(componentWiremock, name).(*wiremockComponent)
+}
+
 func (e *Environment) StreamInput(name string) *StreamInputComponent {
 	return e.Component(componentStreamInput, name).(*StreamInputComponent)
 }

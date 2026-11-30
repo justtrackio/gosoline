@@ -22,3 +22,6 @@ test:
       redis:
         repository: "redis"
         tag: "7-alpine"
+      wiremock:
+        repository: "wiremock/wiremock"
+        tag: "3.4.1"
