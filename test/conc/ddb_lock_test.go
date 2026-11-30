@@ -54,7 +54,7 @@ func (s *DdbLockTestSuite) SetupTest() error {
 			MaxElapsedTime:  0,
 			MaxInterval:     time.Millisecond * 100,
 		},
-		DefaultLockTime: time.Minute * 10,
+		DefaultLockTime: time.Minute,
 		Domain:          s.domain,
 	})
 	if err != nil {
@@ -101,15 +101,18 @@ func (s *DdbLockTestSuite) TestAcquireRenewWorks() {
 	ctx := s.T().Context()
 	resource := s.T().Name()
 	fullResource := fmt.Sprintf("%s-%s", s.domain, resource)
-	renewLockTime := time.Hour
+	renewLockTime := 2 * time.Minute
 
 	l, err := s.provider.Acquire(ctx, resource)
 	s.NoError(err)
 
+	// Keep this case's clock advance below the other locks' release deadlines.
+	s.NoError(l.Renew(ctx, 30*time.Second))
+
 	itemBeforeRenew := s.getLockItem(ctx, fullResource)
 	originalExpiry := time.Unix(itemBeforeRenew.Ttl, 0)
 
-	s.clock.Advance(time.Minute)
+	s.clock.Advance(5 * time.Second)
 	err = l.Renew(ctx, renewLockTime)
 	s.NoError(err)
 
@@ -147,7 +150,7 @@ func (s *DdbLockTestSuite) TestRenewAfterReleaseFails() {
 	s.NoError(err)
 	err = l.Release()
 	s.NoError(err)
-	err = l.Renew(s.T().Context(), time.Hour)
+	err = l.Renew(s.T().Context(), 2*time.Minute)
 	s.Error(err)
 	s.Equal(conc.ErrLockNotOwned, err)
 }

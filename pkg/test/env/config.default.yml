@@ -10,6 +10,9 @@ test:
       mailpit:
         repository: "axllent/mailpit"
         tag: "v1.23.2"
+      mmock:
+        repository: "jordimartin/mmock"
+        tag: "v4.3.13"
       mysql:
         repository: "mysql"
         tag: "8.0.42"
