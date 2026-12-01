@@ -3,6 +3,8 @@
 ## Scope
 - Core runtime orchestrator: stages, modules, middleware, and lifecycle hooks.
 - Used by `application` to start/stop modules in dependency order with health signaling.
+- Startup failure or cancellation must not start later stages. Shutdown must also
+  terminate unstarted stages without waiting for their modules to launch.
 
 ## Key files
 - `kernel.go`, `builder.go` - build and run the kernel with configured stages.

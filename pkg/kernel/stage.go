@@ -16,15 +16,6 @@ import (
 
 var ErrKernelStopping = fmt.Errorf("stopping kernel")
 
-type modules struct {
-	lck     conc.PoisonedLock
-	modules map[string]*moduleState
-}
-
-func (m modules) len() int {
-	return len(m.modules)
-}
-
 type stage struct {
 	cfn                 coffin.Coffin
 	ctx                 context.Context
@@ -41,10 +32,12 @@ type stage struct {
 }
 
 func newStage(ctx context.Context, config cfg.Config, logger log.Logger, index int) (*stage, error) {
+	var err error
+	var settings Settings
+
 	cfn, ctx := coffin.WithContext(ctx)
 
-	settings, err := readSettings(config)
-	if err != nil {
+	if settings, err = readSettings(config); err != nil {
 		return nil, fmt.Errorf("failed to read kernel settings: %w", err)
 	}
 
@@ -68,22 +61,32 @@ func newStage(ctx context.Context, config cfg.Config, logger log.Logger, index i
 
 func (s *stage) run(k *kernel) error {
 	if err := s.modules.lck.Poison(); err != nil {
+		if k.isStopping() {
+			return ErrKernelStopping
+		}
+
 		return fmt.Errorf("stage was already run: %w", err)
 	}
 
 	s.cfn.Go(func() error {
 		for name, ms := range s.modules.modules {
-			s.cfn.Gof(func(name string, ms *moduleState) func() error {
-				return func() error {
-					resultErr := k.runModule(s.ctx, name, ms)
+			s.cfn.Gof(
+				func(name string, ms *moduleState) func() error {
+					return func() error {
+						resultErr := k.runModule(s.ctx, name, ms)
 
-					if resultErr != nil {
-						k.Stop(fmt.Sprintf("module %s returned with an error", name))
+						if resultErr != nil {
+							k.Stop(fmt.Sprintf("module %s returned with an error", name))
+						}
+
+						return resultErr
 					}
-
-					return resultErr
-				}
-			}(name, ms), "panic during running of module %s", name)
+				}(name, ms),
+				"panic during running of module %s",
+				[]any{
+					name,
+				}...,
+			)
 		}
 
 		s.running.Signal()
@@ -98,6 +101,7 @@ func (s *stage) healthcheck() HealthCheckResult {
 	var ok bool
 	var err error
 	var healthAware HealthCheckedModule
+
 	result := make(HealthCheckResult, 0, len(s.modules.modules))
 
 	for name, ms := range s.modules.modules {
@@ -175,13 +179,18 @@ func (s *stage) waitUntilHealthy() error {
 				strings.Join(unhealthyModules, ", "),
 			)
 		case <-s.ctx.Done():
-			return nil
+			return ErrKernelStopping
 		case <-sleepTicker.Chan():
 		}
 	}
 }
 
 func (s *stage) stopWait() {
+	// Poison unstarted stages so shutdown does not wait for, or later launch, their modules.
+	if err := s.modules.lck.Poison(); err == nil {
+		s.running.Signal()
+	}
+
 	// we have to wait for the stage to have spawned its modules. Otherwise, we might wait for only a portion of the
 	// modules, having modules spawned after we already killed the stage and waited for any errors, swallowing them.
 	<-s.running.Channel()
@@ -217,4 +226,13 @@ func (s *stage) stopWait() {
 
 func (s *stage) len() int {
 	return s.modules.len()
+}
+
+type modules struct {
+	lck     conc.PoisonedLock
+	modules map[string]*moduleState
+}
+
+func (m modules) len() int {
+	return len(m.modules)
 }
