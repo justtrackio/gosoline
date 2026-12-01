@@ -344,7 +344,7 @@ func (k *kernel) setExitCode(code int32) {
 
 func (k *kernel) runStages() error {
 	for _, stageIndex := range k.stages.getIndices() {
-		if k.isStopping() {
+		if k.isStopping() || k.ctx.Err() != nil {
 			return ErrKernelStopping
 		}
 
