@@ -75,8 +75,10 @@ type kernel struct {
 }
 
 func newKernel(ctx context.Context, config cfg.Config, logger log.GosoLogger) (*kernel, error) {
-	settings, err := readSettings(config)
-	if err != nil {
+	var err error
+	var settings Settings
+
+	if settings, err = readSettings(config); err != nil {
 		return nil, fmt.Errorf("failed to read kernel settings: %w", err)
 	}
 
@@ -128,8 +130,7 @@ func (k *kernel) Run() {
 	}()
 
 	go func() {
-		receivedSignal, ok := <-sig
-		if ok {
+		if receivedSignal, ok := <-sig; ok {
 			reason := fmt.Sprintf("signal %s", receivedSignal.String())
 			k.Stop(reason)
 		}
@@ -150,8 +151,9 @@ func (k *kernel) Run() {
 	}()
 
 	runHandler := func(ctx context.Context) {
-		if err := k.runStages(); err != nil {
-			reason := fmt.Sprintf("error during running all stages: %s", err)
+		runErr := k.runStages()
+		if runErr != nil {
+			reason := fmt.Sprintf("error during running all stages: %s", runErr)
 			k.Stop(reason)
 		}
 
@@ -163,23 +165,30 @@ func (k *kernel) Run() {
 		k.Stop("context done")
 		<-k.stopped.Channel()
 
-		hasErr := false
-		for _, stage := range k.stages {
-			if stage.err != nil && !errors.Is(stage.err, ErrKernelStopping) {
-				hasErr = true
-			}
-		}
-
-		if !hasErr {
+		if !k.hasErrors(runErr) {
 			k.setExitCode(ExitCodeOk)
 		}
 	}
 
-	for i := len(k.middlewares) - 1; i >= 0; i-- {
-		runHandler = k.middlewares[i](runHandler)
+	for _, middleware := range slices.Backward(k.middlewares) {
+		runHandler = middleware(runHandler)
 	}
 
 	runHandler(k.middlewareCtx)
+}
+
+func (k *kernel) hasErrors(runErr error) bool {
+	if runErr != nil && !errors.Is(runErr, ErrKernelStopping) {
+		return true
+	}
+
+	for _, stage := range k.stages {
+		if stage.err != nil && !errors.Is(stage.err, ErrKernelStopping) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (k *kernel) Stop(reason string) {
@@ -190,8 +199,7 @@ func (k *kernel) Stop(reason string) {
 			k.logger.Info(k.ctx, "stopping kernel due to: %s", reason)
 			indices := k.stages.getIndices()
 
-			for i := len(indices) - 1; i >= 0; i-- {
-				stageIndex := indices[i]
+			for _, stageIndex := range slices.Backward(indices) {
 				k.logger.Info(k.ctx, "stopping stage %d", stageIndex)
 
 				k.stages[stageIndex].stopWait()
@@ -218,7 +226,7 @@ func (k *kernel) HealthCheck() HealthCheckResult {
 		result = append(result, stageResult...)
 	}
 
-	slices.SortFunc(result, func(a, b ModuleHealthCheckResult) int {
+	slices.SortFunc(result, func(a ModuleHealthCheckResult, b ModuleHealthCheckResult) int {
 		return cmp.Compare(a.StageIndex, b.StageIndex)
 	})
 
@@ -336,6 +344,10 @@ func (k *kernel) setExitCode(code int32) {
 
 func (k *kernel) runStages() error {
 	for _, stageIndex := range k.stages.getIndices() {
+		if k.isStopping() || k.ctx.Err() != nil {
+			return ErrKernelStopping
+		}
+
 		if err := k.stages[stageIndex].run(k); err != nil {
 			return fmt.Errorf("can not run stage %d: %w", stageIndex, err)
 		}
@@ -357,9 +369,7 @@ func (k *kernel) runModule(ctx context.Context, name string, ms *moduleState) (m
 		// recover any crash from the module - if we let the coffin handle this,
 		// this is already too late because we might have killed the kernel and
 		// swallowed the error
-		panicErr := coffin.ResolveRecovery(recover())
-
-		if panicErr != nil {
+		if panicErr := coffin.ResolveRecovery(recover()); panicErr != nil {
 			ms.err = panicErr
 		}
 
@@ -443,8 +453,8 @@ func (k *kernel) waitAllStagesDone() conc.SignalOnce {
 }
 
 func readSettings(config cfg.Config) (Settings, error) {
-	var settings Settings
 	var err error
+	var settings Settings
 
 	if settings, err = cfg.GetSettings[Settings](config, "kernel"); err != nil {
 		return Settings{}, fmt.Errorf("failed to unmarshal kernel settings: %w", err)

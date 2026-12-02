@@ -22,14 +22,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
-	"golang.org/x/sys/unix"
 )
-
-type FunctionModule func(ctx context.Context) error
-
-func (m FunctionModule) Run(ctx context.Context) error {
-	return m(ctx)
-}
 
 func TestKernelTestSuite(t *testing.T) {
 	suite.Run(t, new(KernelTestSuite))
@@ -104,62 +97,43 @@ func (s *KernelTestSuite) TestHangingModule() {
 
 		serviceChannel := make(chan int)
 
-		options = append(options, kernel.WithModuleFactory("normal module", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return newNormalModule(), nil
-		}, kernel.ModuleStage(kernel.StageApplication), kernel.ModuleType(kernel.TypeForeground)))
+		options = append(options, kernel.WithModuleFactory(
+			"normal module",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return newNormalModule(), nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(kernel.StageApplication),
+				kernel.ModuleType(kernel.TypeForeground),
+			}...,
+		))
 
-		options = append(options, kernel.WithModuleFactory("service module", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return newServiceModule(serviceChannel), nil
-		}, kernel.ModuleStage(kernel.StageService), kernel.ModuleType(kernel.TypeBackground)))
+		options = append(options, kernel.WithModuleFactory(
+			"service module",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return newServiceModule(serviceChannel), nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(kernel.StageService),
+				kernel.ModuleType(kernel.TypeBackground),
+			}...,
+		))
 
-		options = append(options, kernel.WithModuleFactory("hanging module", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return newHangingModule(serviceChannel), nil
-		}, kernel.ModuleStage(kernel.StageService), kernel.ModuleType(kernel.TypeForeground)))
+		options = append(options, kernel.WithModuleFactory(
+			"hanging module",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return newHangingModule(serviceChannel), nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(kernel.StageService),
+				kernel.ModuleType(kernel.TypeForeground),
+			}...,
+		))
 
 		k, err := kernel.BuildKernel(s.ctx, s.config, logger, options)
 		assert.NoError(t, err)
 
 		k.Run()
-	})
-}
-
-func newNormalModule() kernel.Module {
-	return FunctionModule(func(ctx context.Context) error {
-		<-ctx.Done()
-
-		return nil
-	})
-}
-
-func newServiceModule(serviceChannel chan int) kernel.Module {
-	return FunctionModule(func(ctx context.Context) error {
-		processed := 0
-
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-serviceChannel:
-				processed++
-				if processed > 3 {
-					return fmt.Errorf("random fail")
-				}
-			}
-		}
-	})
-}
-
-func newHangingModule(serviceChannel chan int) kernel.Module {
-	return FunctionModule(func(ctx context.Context) error {
-		n := 0
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case serviceChannel <- n:
-				n++
-			}
-		}
 	})
 }
 
@@ -297,6 +271,7 @@ func (s *KernelTestSuite) TestMultipleStages() {
 			for i := 0; i <= thisStage; i++ {
 				s.GreaterOrEqual(stageStatus[i], 1, fmt.Sprintf("stage %d: expected stage %d to be at least running", thisStage, i))
 			}
+
 			for i := thisStage + 1; i < maxStage; i++ {
 				s.Equal(2, stageStatus[i], fmt.Sprintf("stage %d: expected stage %d to be done", thisStage, i))
 			}
@@ -345,9 +320,16 @@ func (s *KernelTestSuite) TestForcedExit() {
 	}).Return(nil).Once()
 
 	k, err := kernel.BuildKernel(s.ctx, s.config, s.gosoLogger, []kernel.Option{
-		kernel.WithModuleFactory("m", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return m, nil
-		}, kernel.ModuleStage(kernel.StageService), kernel.ModuleType(kernel.TypeForeground)),
+		kernel.WithModuleFactory(
+			"m",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return m, nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(kernel.StageService),
+				kernel.ModuleType(kernel.TypeForeground),
+			}...,
+		),
 
 		kernel.WithModuleFactory("app", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
 			return app, nil
@@ -394,9 +376,16 @@ func (s *KernelTestSuite) TestForcedExit_InverseOrder() {
 	}).Return(nil).Once()
 
 	k, err := kernel.BuildKernel(s.ctx, s.config, s.gosoLogger, []kernel.Option{
-		kernel.WithModuleFactory("m", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return m, nil
-		}, kernel.ModuleStage(kernel.StageApplication), kernel.ModuleType(kernel.TypeForeground)),
+		kernel.WithModuleFactory(
+			"m",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return m, nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(kernel.StageApplication),
+				kernel.ModuleType(kernel.TypeForeground),
+			}...,
+		),
 
 		kernel.WithModuleFactory("app", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
 			return app, nil
@@ -517,22 +506,38 @@ func (s *KernelTestSuite) TestModuleFastShutdown() {
 	var k kernel.Kernel
 
 	s.expectStartupLogs()
-	s.expectShutdownLogs(5, 10, kernel.ExitCodeOk)
+	s.gosoLogger.EXPECT().Info(matcher.Context, "stopping kernel due to: %s", mock.AnythingOfType("string")).Once()
+	s.gosoLogger.EXPECT().Info(matcher.Context, "stopping stage %d", mock.AnythingOfType("int")).Times(5)
+	s.gosoLogger.EXPECT().Info(matcher.Context, "stopped %s module %s", mock.AnythingOfType("string"), mock.AnythingOfType("string")).Maybe()
+	s.gosoLogger.EXPECT().Info(matcher.Context, "stopped stage %d", mock.AnythingOfType("int")).Maybe()
+	s.gosoLogger.EXPECT().Info(matcher.Context, "leaving kernel with exit code %d", kernel.ExitCodeOk).Once()
 
 	options := []kernel.Option{s.mockExitHandler(kernel.ExitCodeOk)}
 
 	for s := 5; s < 10; s++ {
-		options = append(options, kernel.WithModuleFactory("exist-fast", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return &fastExitModule{}, nil
-		}, kernel.ModuleStage(s)))
+		options = append(options, kernel.WithModuleFactory(
+			"exist-fast",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return &fastExitModule{}, nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(s),
+			}...,
+		))
 
-		options = append(options, kernel.WithModuleFactory("exist-slow", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
-			return &slowExitModule{
-				stop: func() {
-					k.Stop("slowly")
-				},
-			}, nil
-		}, kernel.ModuleStage(s)))
+		options = append(options, kernel.WithModuleFactory(
+			"exist-slow",
+			func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.Module, error) {
+				return &slowExitModule{
+					stop: func() {
+						k.Stop("slowly")
+					},
+				}, nil
+			},
+			[]kernel.ModuleOption{
+				kernel.ModuleStage(s),
+			}...,
+		))
 	}
 
 	k, err = kernel.BuildKernel(s.ctx, s.config, s.gosoLogger, options)
@@ -568,67 +573,6 @@ func (s *KernelTestSuite) expectShutdownLogs(numStages int, numModules int, exit
 	// we can't count on this to be called because it is called in an uncontrolled go routine after the stage has exited
 	s.gosoLogger.EXPECT().Info(matcher.Context, "stopped stage %d", mock.AnythingOfType("int")).Maybe()
 	s.gosoLogger.EXPECT().Info(matcher.Context, "leaving kernel with exit code %d", exitCode).Once()
-}
-
-type fakeModule struct{}
-
-func (m *fakeModule) Run(_ context.Context) error {
-	return nil
-}
-
-type realModule struct {
-	t *testing.T
-}
-
-func (m *realModule) Run(ctx context.Context) error {
-	cfn, cfnCtx := coffin.WithContext(ctx)
-
-	cfn.GoWithContext(cfnCtx, func(ctx context.Context) error {
-		ticker := time.NewTicker(time.Millisecond * 2)
-		defer ticker.Stop()
-
-		counter := 0
-
-		for {
-			select {
-			case <-ticker.C:
-				counter++
-				if counter == 3 {
-					err := unix.Kill(unix.Getpid(), unix.SIGTERM)
-					assert.NoError(m.t, err)
-				}
-			case <-ctx.Done():
-				return nil
-			}
-		}
-	})
-
-	err := cfn.Wait()
-	if !errors.Is(err, context.Canceled) {
-		assert.NoError(m.t, err)
-	}
-
-	return err
-}
-
-type fastExitModule struct {
-	kernel.BackgroundModule
-}
-
-func (f *fastExitModule) Run(_ context.Context) error {
-	return nil
-}
-
-type slowExitModule struct {
-	fastExitModule
-	kernel.ForegroundModule
-	stop func()
-}
-
-func (s *slowExitModule) Run(_ context.Context) error {
-	s.stop()
-
-	return nil
 }
 
 func (s *KernelTestSuite) TestShutdownHandlerRunsBeforeExit() {
@@ -686,7 +630,9 @@ func (s *KernelTestSuite) TestShutdownHandlerUsesBoundedLiveAppContext() {
 	}).Return(nil).Once()
 
 	k, err := kernel.BuildKernel(appCtx, s.config, logger, []kernel.Option{
-		kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) { return module, nil }),
+		kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) {
+			return module, nil
+		}),
 		kernel.WithKillTimeout(time.Second),
 		kernel.WithShutdownHandlerFactory(func(context.Context, cfg.Config, log.Logger) (kernel.ShutdownHandler, error) {
 			return handler, nil
@@ -711,7 +657,9 @@ func (s *KernelTestSuite) TestShutdownHandlerContextExpiresAfterKillTimeout() {
 		}).Return(nil).Once()
 
 		k, err := kernel.BuildKernel(s.ctx, s.config, logger, []kernel.Option{
-			kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) { return module, nil }),
+			kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) {
+				return module, nil
+			}),
 			kernel.WithKillTimeout(20 * time.Millisecond),
 			kernel.WithShutdownHandlerFactory(func(context.Context, cfg.Config, log.Logger) (kernel.ShutdownHandler, error) {
 				return handler, nil
@@ -744,7 +692,9 @@ func (s *KernelTestSuite) TestShutdownHandlersRunInOrderAndContinueAfterError() 
 		order = append(order, "logging")
 	}).Return(nil).Once()
 	handlers := []kernel.Option{
-		kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) { return module, nil }),
+		kernel.WithModuleFactory("module", func(context.Context, cfg.Config, log.Logger) (kernel.Module, error) {
+			return module, nil
+		}),
 		kernel.WithShutdownHandlerFactory(func(context.Context, cfg.Config, log.Logger) (kernel.ShutdownHandler, error) {
 			return metricsHandler, nil
 		}),
@@ -754,7 +704,9 @@ func (s *KernelTestSuite) TestShutdownHandlersRunInOrderAndContinueAfterError() 
 		kernel.WithShutdownHandlerFactory(func(context.Context, cfg.Config, log.Logger) (kernel.ShutdownHandler, error) {
 			return loggingHandler, nil
 		}),
-		kernel.WithExitHandler(func(int) { order = append(order, "exit") }),
+		kernel.WithExitHandler(func(int) {
+			order = append(order, "exit")
+		}),
 	}
 
 	k, err := kernel.BuildKernel(s.ctx, s.config, s.gosoLogger, handlers)
