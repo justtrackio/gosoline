@@ -175,6 +175,7 @@ func (s *stage) waitUntilHealthy(k *kernel) error {
 				strings.Join(unhealthyModules, ", "),
 			)
 		// A stage context also ends when all its modules complete successfully.
+		// Thus, we must wait on the kernel and not the stage context here:
 		case <-k.ctx.Done():
 			return ErrKernelStopping
 		case <-k.stopping:
