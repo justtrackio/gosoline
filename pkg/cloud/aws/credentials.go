@@ -46,7 +46,8 @@ func GetCredentialsOption(ctx context.Context, settings ClientSettings) (func(op
 func GetCredentialsProvider(ctx context.Context, settings ClientSettings) (aws.CredentialsProvider, error) {
 	switch settings.CredentialsProvider {
 	case "", credentialsProviderDefault:
-	// Preserve legacy precedence, including integration-test credentials.
+		// Default order: profile (via GetCredentialsOption), static credentials, assume_role,
+		// then the SDK credential chain or integration-test credentials.
 	case credentialsProviderProfile:
 		return nil, fmt.Errorf("profiles should be used via awsCfg.WithSharedConfigProfile load option")
 	case credentialsProviderWebIdentity:
