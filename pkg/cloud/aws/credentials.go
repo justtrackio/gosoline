@@ -3,6 +3,8 @@ package aws
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsCfg "github.com/aws/aws-sdk-go-v2/config"
@@ -11,8 +13,19 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
+const (
+	credentialsProviderDefault     = "default"
+	credentialsProviderProfile     = "profile"
+	credentialsProviderAssumeRole  = "assume_role"
+	credentialsProviderWebIdentity = "web_identity"
+)
+
 func GetCredentialsOption(ctx context.Context, settings ClientSettings) (func(options *awsCfg.LoadOptions) error, error) {
-	if settings.Profile != "" {
+	if isProfileProviderSelected(settings) {
+		if strings.TrimSpace(settings.Profile) == "" {
+			return nil, fmt.Errorf("profile is required")
+		}
+
 		return awsCfg.WithSharedConfigProfile(settings.Profile), nil
 	}
 
@@ -31,6 +44,23 @@ func GetCredentialsOption(ctx context.Context, settings ClientSettings) (func(op
 }
 
 func GetCredentialsProvider(ctx context.Context, settings ClientSettings) (aws.CredentialsProvider, error) {
+	switch settings.CredentialsProvider {
+	case "", credentialsProviderDefault:
+	// Preserve legacy precedence, including integration-test credentials.
+	case credentialsProviderProfile:
+		return nil, fmt.Errorf("profiles should be used via awsCfg.WithSharedConfigProfile load option")
+	case credentialsProviderWebIdentity:
+		return getWebIdentityCredentialsProvider(ctx, settings)
+	case credentialsProviderAssumeRole:
+		if strings.TrimSpace(settings.AssumeRole) == "" {
+			return nil, fmt.Errorf("credentials_provider assume_role requires assume_role")
+		}
+
+		return GetAssumeRoleCredentialsProvider(ctx, settings.AssumeRole)
+	default:
+		return nil, fmt.Errorf("unknown credentials_provider %q", settings.CredentialsProvider)
+	}
+
 	if settings.Credentials.AccessKeyID != "" {
 		return credentials.NewStaticCredentialsProvider(settings.Credentials.AccessKeyID, settings.Credentials.SecretAccessKey, settings.Credentials.SessionToken), nil
 	}
@@ -53,4 +83,43 @@ func GetAssumeRoleCredentialsProvider(ctx context.Context, roleArn string) (aws.
 	stsClient := sts.NewFromConfig(conf)
 
 	return stscreds.NewAssumeRoleProvider(stsClient, roleArn), nil
+}
+
+func getWebIdentityCredentialsProvider(ctx context.Context, settings ClientSettings) (aws.CredentialsProvider, error) {
+	var err error
+	var conf aws.Config
+
+	roleARN := os.Getenv("AWS_ROLE_ARN")
+	tokenFile := os.Getenv("AWS_WEB_IDENTITY_TOKEN_FILE")
+
+	if strings.TrimSpace(roleARN) == "" {
+		return nil, fmt.Errorf("credentials_provider web_identity requires AWS_ROLE_ARN")
+	}
+
+	if strings.TrimSpace(tokenFile) == "" {
+		return nil, fmt.Errorf("credentials_provider web_identity requires AWS_WEB_IDENTITY_TOKEN_FILE")
+	}
+
+	// Web identity needs no source credentials; never resolve the default credential chain.
+	if conf, err = awsCfg.LoadDefaultConfig(ctx, awsCfg.WithRegion(settings.Region), awsCfg.WithCredentialsProvider(aws.AnonymousCredentials{})); err != nil {
+		return nil, fmt.Errorf("can not load web identity aws config: %w", err)
+	}
+
+	return stscreds.NewWebIdentityRoleProvider(sts.NewFromConfig(conf), roleARN, stscreds.IdentityTokenFile(tokenFile), []func(*stscreds.WebIdentityRoleOptions){
+		func(options *stscreds.WebIdentityRoleOptions) {
+			options.RoleSessionName = os.Getenv("AWS_ROLE_SESSION_NAME")
+		},
+	}...), nil
+}
+
+func isProfileProviderSelected(settings ClientSettings) bool {
+	if settings.CredentialsProvider == credentialsProviderProfile {
+		return true
+	}
+
+	if (settings.CredentialsProvider == "" || settings.CredentialsProvider == credentialsProviderDefault) && settings.Profile != "" {
+		return true
+	}
+
+	return false
 }
