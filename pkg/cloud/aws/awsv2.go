@@ -46,6 +46,7 @@ type ClientSettings struct {
 	Endpoint             string                  `cfg:"endpoint" default:"http://localhost:4566"`
 	AssumeRole           string                  `cfg:"assume_role"`
 	Profile              string                  `cfg:"profile"`
+	CredentialsProvider  string                  `cfg:"credentials_provider" default:"default"`
 	Credentials          Credentials             `cfg:"credentials"`
 	CredentialsCacheOpts CredentialsCacheOptions `cfg:"credentials_cache"`
 	HttpClient           ClientHttpSettings      `cfg:"http_client"`
@@ -61,6 +62,7 @@ func (s *ClientSettings) LogFields() log.Fields {
 		"settings_region":                          s.Region,
 		"settings_endpoint":                        s.Endpoint,
 		"settings_assume_role":                     s.AssumeRole,
+		"settings_credentials_provider":            s.CredentialsProvider,
 		"settings_credentials_cache_expiry_window": s.CredentialsCacheOpts.ExpiryWindow,
 		"settings_credentials_cache_jitter_frac":   s.CredentialsCacheOpts.ExpiryWindowJitterFrac,
 		"settings_http_client_timeout":             s.HttpClient.Timeout,
@@ -80,6 +82,9 @@ func LogNewClientCreated(ctx context.Context, logger log.Logger, service string,
 }
 
 func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, service string, name string) error {
+	var err error
+	var backoffSettings exec.BackoffSettings
+
 	if name == "" {
 		name = "default"
 	}
@@ -97,6 +102,7 @@ func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, se
 		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.http_client", "http_client"),
 		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.assume_role", "assume_role"),
 		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.profile", "profile"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials_provider", "credentials_provider"),
 		cfg.UnmarshalWithDefaultsFromKey(defaultsKey, "."),
 		cfg.UnmarshalWithDefaultsFromKey(clientDefaultsKey, "."),
 		cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, "."),
@@ -106,8 +112,7 @@ func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, se
 		panic(fmt.Errorf("failed to unmarshal client settings for %s: %w", clientsKey, err))
 	}
 
-	backoffSettings, err := exec.ReadBackoffSettings(config, clientsKey, clientDefaultsKey, defaultClientKey, defaultsKey, "cloud.aws.defaults")
-	if err != nil {
+	if backoffSettings, err = exec.ReadBackoffSettings(config, clientsKey, clientDefaultsKey, defaultClientKey, defaultsKey, "cloud.aws.defaults"); err != nil {
 		return fmt.Errorf("failed to unmarshal client settings for %s: %w", clientsKey, err)
 	}
 

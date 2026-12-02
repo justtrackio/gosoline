@@ -65,56 +65,66 @@ func TestUnmarshalClientSettings(t *testing.T) {
 	err = aws.UnmarshalClientSettings(config, settings, "cloudwatch", "default")
 	assert.NoError(t, err)
 
-	assert.Equal(t, &aws.ClientSettings{
-		Region:     "eu-central-1",
-		Endpoint:   "http://localhost:4566",
-		AssumeRole: "role",
-		Credentials: aws.Credentials{
-			AccessKeyID:     "access key id",
-			SecretAccessKey: "secret access key",
-			SessionToken:    "session token",
+	assert.Equal(
+		t,
+		&aws.ClientSettings{
+			CredentialsProvider: "default",
+			Region:              "eu-central-1",
+			Endpoint:            "http://localhost:4566",
+			AssumeRole:          "role",
+			Credentials: aws.Credentials{
+				AccessKeyID:     "access key id",
+				SecretAccessKey: "secret access key",
+				SessionToken:    "session token",
+			},
+			CredentialsCacheOpts: aws.CredentialsCacheOptions{
+				ExpiryWindow:           5 * time.Minute,
+				ExpiryWindowJitterFrac: 0.1,
+			},
+			HttpClient: aws.ClientHttpSettings{
+				Timeout: time.Second,
+			},
+			Backoff: exec.BackoffSettings{
+				CancelDelay:     0,
+				InitialInterval: time.Millisecond * 50,
+				MaxAttempts:     10,
+				MaxElapsedTime:  time.Minute * 10,
+				MaxInterval:     time.Second * 10,
+			},
 		},
-		CredentialsCacheOpts: aws.CredentialsCacheOptions{
-			ExpiryWindow:           5 * time.Minute,
-			ExpiryWindowJitterFrac: 0.1,
-		},
-		HttpClient: aws.ClientHttpSettings{
-			Timeout: time.Second,
-		},
-		Backoff: exec.BackoffSettings{
-			CancelDelay:     0,
-			InitialInterval: time.Millisecond * 50,
-			MaxAttempts:     10,
-			MaxElapsedTime:  time.Minute * 10,
-			MaxInterval:     time.Second * 10,
-		},
-	}, settings)
+		settings,
+	)
 
 	settings = &aws.ClientSettings{}
 	err = aws.UnmarshalClientSettings(config, settings, "cloudwatch", "metrics")
 	assert.NoError(t, err)
-	assert.Equal(t, &aws.ClientSettings{
-		Region:     "eu-central-1",
-		Endpoint:   "http://localhost:4566",
-		AssumeRole: "role",
-		Credentials: aws.Credentials{
-			AccessKeyID:     "access key id",
-			SecretAccessKey: "secret access key",
-			SessionToken:    "session token",
+	assert.Equal(
+		t,
+		&aws.ClientSettings{
+			CredentialsProvider: "default",
+			Region:              "eu-central-1",
+			Endpoint:            "http://localhost:4566",
+			AssumeRole:          "role",
+			Credentials: aws.Credentials{
+				AccessKeyID:     "access key id",
+				SecretAccessKey: "secret access key",
+				SessionToken:    "session token",
+			},
+			CredentialsCacheOpts: aws.CredentialsCacheOptions{
+				ExpiryWindow:           5 * time.Minute,
+				ExpiryWindowJitterFrac: 0.1,
+			},
+			HttpClient: aws.ClientHttpSettings{
+				Timeout: time.Second * 2,
+			},
+			Backoff: exec.BackoffSettings{
+				CancelDelay:     0,
+				InitialInterval: time.Millisecond * 50,
+				MaxAttempts:     10,
+				MaxElapsedTime:  time.Minute * 10,
+				MaxInterval:     time.Second * 10,
+			},
 		},
-		CredentialsCacheOpts: aws.CredentialsCacheOptions{
-			ExpiryWindow:           5 * time.Minute,
-			ExpiryWindowJitterFrac: 0.1,
-		},
-		HttpClient: aws.ClientHttpSettings{
-			Timeout: time.Second * 2,
-		},
-		Backoff: exec.BackoffSettings{
-			CancelDelay:     0,
-			InitialInterval: time.Millisecond * 50,
-			MaxAttempts:     10,
-			MaxElapsedTime:  time.Minute * 10,
-			MaxInterval:     time.Second * 10,
-		},
-	}, settings)
+		settings,
+	)
 }
