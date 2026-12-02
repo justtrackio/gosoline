@@ -71,21 +71,17 @@ func (s *stage) run(k *kernel) error {
 	s.cfn.Go(func() error {
 		for name, ms := range s.modules.modules {
 			s.cfn.Gof(
-				func(name string, ms *moduleState) func() error {
-					return func() error {
-						resultErr := k.runModule(s.ctx, name, ms)
+				func() error {
+					resultErr := k.runModule(s.ctx, name, ms)
 
-						if resultErr != nil {
-							k.Stop(fmt.Sprintf("module %s returned with an error", name))
-						}
-
-						return resultErr
+					if resultErr != nil {
+						k.Stop(fmt.Sprintf("module %s returned with an error", name))
 					}
-				}(name, ms),
+
+					return resultErr
+				},
 				"panic during running of module %s",
-				[]any{
-					name,
-				}...,
+				name,
 			)
 		}
 

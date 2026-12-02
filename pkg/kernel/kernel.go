@@ -170,8 +170,8 @@ func (k *kernel) Run() {
 		}
 	}
 
-	for _, v := range slices.Backward(k.middlewares) {
-		runHandler = v(runHandler)
+	for _, middleware := range slices.Backward(k.middlewares) {
+		runHandler = middleware(runHandler)
 	}
 
 	runHandler(k.middlewareCtx)
