@@ -378,9 +378,9 @@ Inputs never run a processing timer of their own. The consumer publishes its dra
 driven by something other than a `stream.Consumer` receives no drain context and propagates cancellation immediately, so
 that caller keeps full control over its own shutdown.
 
-Kafka and Kinesis both commit every record that was handed to the callback, even when the callback returned `ack=false`.
-Redelivery is owned by the consumer retry queue, so running these inputs with `retry.enabled: false` drops failed
-records. Kinesis stops admitting records from an already fetched batch as soon as shutdown starts and advances the shard
+Kafka consumer groups and Kinesis both commit every record that was handed to the callback, even when the callback
+returned `ack=false`. Redelivery is owned by the consumer retry queue, so running these inputs with `retry.enabled: false`
+drops failed records. A Kafka share group releases a failed record instead, see Kafka group types. Kinesis stops admitting records from an already fetched batch as soon as shutdown starts and advances the shard
 checkpoint only through the contiguous handled prefix.
 
 SQS inputs acknowledge each successfully processed message individually by default. Set
