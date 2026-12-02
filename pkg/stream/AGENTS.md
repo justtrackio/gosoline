@@ -340,6 +340,8 @@ consumer that fetched it until it is acknowledged:
   another consumer; once the broker's `group.share.delivery.count.limit` (default 5) is reached it is archived instead.
   Records a shutdown kept from being processed are released. Kafka owns these retries, so a single-record consumer
   skips its configured retry handler, as for SQS; drain an existing retry queue before switching an input to `share`.
+  Kafka can only redeliver a whole record, so an aggregate is released as a whole if any of its messages fails:
+  `aggregate_message_mode` always acts as `atLeastOnce`, and the successful messages run again.
 - A batch consumer acknowledges a record once it enters the batch buffer, as with consumer groups. Kafka accepts it at
   that point; a failed batch goes to the batch retry handler, and a crash before the batch ran loses its records.
 - Records are processed without any ordering, across and within partitions. `processing_mode: ordered` and

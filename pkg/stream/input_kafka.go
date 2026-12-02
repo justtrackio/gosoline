@@ -19,7 +19,7 @@ type kafkaInput struct {
 
 // kafkaShareInput is a kafkaInput reading from a share group. Kafka redelivers every record whose processing failed,
 // so it owns retries the way SQS does: a configured retry handler would put a second copy of each failed record into
-// its retry queue.
+// its retry queue. As Kafka can only redeliver a whole record, the consumer processes aggregates at least once.
 type kafkaShareInput struct {
 	*kafkaInput
 }
@@ -45,18 +45,26 @@ func NewKafkaInput(ctx context.Context, config cfg.Config, logger log.Logger, se
 		return nil, fmt.Errorf("can not create schema registry service: %w", err)
 	}
 
-	input := NewKafkaInputWithInterfaces(consumer, schemaRegistryService)
 	if settings.GroupType == kafkaConsumer.GroupTypeShare {
-		return &kafkaShareInput{kafkaInput: input.(*kafkaInput)}, nil
+		return NewKafkaShareInputWithInterfaces(consumer, schemaRegistryService), nil
 	}
 
-	return input, nil
+	return NewKafkaInputWithInterfaces(consumer, schemaRegistryService), nil
 }
 
 func NewKafkaInputWithInterfaces(consumer kafkaConsumer.Consumer, schemaRegistryService schemaRegistry.Service) Input {
 	return &kafkaInput{
 		consumer:              consumer,
 		schemaRegistryService: schemaRegistryService,
+	}
+}
+
+func NewKafkaShareInputWithInterfaces(consumer kafkaConsumer.Consumer, schemaRegistryService schemaRegistry.Service) Input {
+	return &kafkaShareInput{
+		kafkaInput: &kafkaInput{
+			consumer:              consumer,
+			schemaRegistryService: schemaRegistryService,
+		},
 	}
 }
 
