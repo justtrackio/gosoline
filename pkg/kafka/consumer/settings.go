@@ -83,6 +83,16 @@ type Settings struct {
 	// message.timestamp.type=CreateTime it comes from the producer's clock. A record whose timestamp lies in the
 	// future is therefore delayed by at most ConsumeDelay, and a record without a timestamp is not delayed at all.
 	ConsumeDelay time.Duration `cfg:"consume_delay" default:"0" validate:"min=0,ltfield=RebalanceTimeout"`
+	// RedeliveryBackoff pauses the whole share group consumer after any failed delivery.
+	// The pause starts at this value and doubles with each further delivery.
+	// Failed records stay locked to this consumer from their failure until the rest of the batch and the pause are
+	// done, so other members cannot take them.
+	// Zero disables the pause.
+	RedeliveryBackoff time.Duration `cfg:"redelivery_backoff" default:"1s"`
+	// RedeliveryBackoffMax caps the pause, which uses the highest failed delivery count in the batch.
+	// Keep the cap plus processing and acknowledgement time below the group's share.record.lock.duration.ms
+	// (broker default group.share.record.lock.duration.ms, 30s). Lock expiry acts like a release. The broker archives failed records at group.share.delivery.count.limit.
+	RedeliveryBackoffMax time.Duration `cfg:"redelivery_backoff_max" default:"10s"`
 	// GraceTime bounds committing the offsets of an already processed batch. The commit gets this much time after
 	// processing finished, so offsets still reach the broker when the consumer is shutting down.
 	//
@@ -162,6 +172,10 @@ func (s *Settings) validateGroupType() error {
 		// record lock duration would hand them to another consumer while they are still waiting here.
 		if s.ConsumeDelay > 0 {
 			return fmt.Errorf("group_type %s does not support consume_delay", s.GroupType)
+		}
+
+		if s.RedeliveryBackoff < 0 || s.RedeliveryBackoffMax < s.RedeliveryBackoff {
+			return fmt.Errorf("group_type %s needs 0 <= redelivery_backoff <= redelivery_backoff_max, got %v and %v", s.GroupType, s.RedeliveryBackoff, s.RedeliveryBackoffMax)
 		}
 	default:
 		return fmt.Errorf("unknown group_type %q", s.GroupType)

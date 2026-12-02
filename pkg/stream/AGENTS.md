@@ -336,8 +336,13 @@ long as the broker's `group.consumer.migration.policy` allows it.
 `share` suits a work queue that needs more consumers than the topic has partitions. Each record is locked for the
 consumer that fetched it until it is acknowledged:
 
-- A record the callback processed successfully is accepted. A failed record is released and delivered again, to this or
-  another consumer; once the broker's `group.share.delivery.count.limit` (default 5) is reached it is archived instead.
+- The consumer accepts successful records and pauses before releasing failed records. The pause stops the whole
+  consumer, and the failed records stay locked to it so other members cannot take them. The pause starts at
+  `redelivery_backoff` (default `1s`) and doubles for each delivery after the first, using the highest failed
+  delivery count in the batch. The cap is `redelivery_backoff_max` (default `10s`). Set `redelivery_backoff`
+  to `0` to disable the pause. The broker archives a record that fails its final allowed delivery under
+  `group.share.delivery.count.limit` (default 5); the consumer does not know that limit, so it pauses before that
+  release too.
   Records a shutdown kept from being processed are released. Kafka owns these retries, so a single-record consumer
   skips its configured retry handler, as for SQS; drain an existing retry queue before switching an input to `share`.
   Kafka can only redeliver a whole record, so an aggregate is released as a whole if any of its messages fails:
@@ -346,11 +351,12 @@ consumer that fetched it until it is acknowledged:
   that point; a failed batch goes to the batch retry handler, and a crash before the batch ran loses its records.
 - Records are processed without any ordering, across and within partitions. `processing_mode: ordered` and
   `consume_delay` are rejected.
-- The broker redelivers a record that is not acknowledged within its lock (`group.share.record.lock.duration.ms`,
-  default 30s), so the callback has to be idempotent. The lock starts when the poll fetches the record, so the whole
-  batch has to fit: keep ⌈`max_poll_records` ÷ `runner_count`⌉ × worst-case callback duration + `grace_time` (how long
-  the consumer waits for the acknowledgements after the batch) well below the lock duration, which already runs while
-  the fetch is delivered. Each fetch locks at most `max_poll_records`
+- Lock expiry acts like a release, so callbacks must be idempotent. The lock starts when the broker acquires the
+  record for the fetch. Keep ⌈`max_poll_records` ÷ `runner_count`⌉ × worst-case callback duration + the acknowledgement
+  flush wait (`grace_time`) + `redelivery_backoff_max` well below the group's `share.record.lock.duration.ms` (broker default
+  `group.share.record.lock.duration.ms`, 30s).
+  The consumer cuts the pause short before the earliest lock deadline among failed records.
+  Each fetch locks at most `max_poll_records`
   records to keep records from waiting, locked, in the client buffer, and only runs while a poll waits up to
   `idle_wait_time`.
 - Share groups have no transactions or exactly-once delivery, and a share group can not take over the `group_id` of a

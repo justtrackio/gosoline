@@ -12,9 +12,9 @@ import (
 
 // shareReader adapts a franz-go share group client to the Reader the consumer drives.
 //
-// A share group has neither rebalances to allow nor offsets to commit. The consumer acknowledges every record it handed
-// to the processing callback right after processing it (see consumer.acknowledge), so committing a batch only has to
-// settle the records which were never handed over and to wait until the broker received all acknowledgements.
+// A share group has neither rebalances to allow nor offsets to commit. The consumer accepts successful records
+// as it processes them. It releases failed records at once without a redelivery backoff, and otherwise after the
+// backoff that follows the batch.
 type shareReader struct {
 	ctx          context.Context
 	logger       log.Logger
@@ -79,8 +79,8 @@ func (r *shareReader) CommitRecords(ctx context.Context, records ...*kgo.Record)
 
 	r.client.MarkAcks(kgo.AckRelease)
 
-	// FlushAcks only returns once its context ends, so it gets its own bound. Acknowledgements which miss it are still
-	// sent in the background; reporting the timeout as an error would read as a shutdown (see exec.IsRequestCanceled).
+	// Bound the flush wait. Acknowledgements which miss it are still sent in the background.
+	// Reporting the timeout as an error would read as a shutdown (see exec.IsRequestCanceled).
 	flushCtx, cancel := context.WithTimeout(ctx, r.flushTimeout)
 	defer cancel()
 

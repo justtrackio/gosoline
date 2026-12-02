@@ -153,6 +153,74 @@ func TestGroupTypeShareRedeliversFailedRecords(t *testing.T) {
 	assert.Equal(t, "share", groups[groupTypeTestGroup].GroupType)
 }
 
+func TestGroupTypeShareHoldsFailedRecordDuringBackoff(t *testing.T) {
+	cluster := newGroupTypeTestCluster(t, 1)
+	setShareGroupStartAtEarliest(t, cluster)
+	producer := newGroupTypeTestClient(t, cluster)
+	require.NoError(t, producer.ProduceSync(t.Context(),
+		kgo.StringRecord("retry"), kgo.StringRecord("success"), kgo.StringRecord("peer-ready"),
+	).FirstErr())
+
+	settings := groupTypeTestSettings(consumer.GroupTypeShare)
+	settings.MaxPollRecords = 2
+	settings.RedeliveryBackoff = 2 * time.Second
+	settings.RedeliveryBackoffMax = 2 * time.Second
+
+	first := newGroupTypeTestConsumer(t, cluster, settings)
+	second := newGroupTypeTestConsumer(t, cluster, settings)
+	peerReady := make(chan struct{})
+	firstFailure := make(chan time.Time, 1)
+	var redeliveryDelay time.Duration
+	var deliveryCount int32
+
+	process := func(ctx context.Context, record *kgo.Record) bool {
+		switch string(record.Value) {
+		case "peer-ready":
+			close(peerReady)
+
+			return true
+		case "success":
+			return true
+		}
+
+		if record.DeliveryCount() == 1 {
+			select {
+			case <-peerReady:
+			case <-ctx.Done():
+				return false
+			}
+
+			firstFailure <- time.Now()
+
+			return false
+		}
+
+		select {
+		case failedAt := <-firstFailure:
+			redeliveryDelay = time.Since(failedAt)
+		case <-ctx.Done():
+			return false
+		}
+		deliveryCount = record.DeliveryCount()
+		first.Stop(ctx)
+		second.Stop(ctx)
+
+		return true
+	}
+
+	var wg sync.WaitGroup
+	for _, cons := range []consumer.Consumer{first, second} {
+		wg.Go(func() {
+			runGroupTypeTestConsumer(t, cons, process)
+		})
+	}
+	wg.Wait()
+
+	require.Equal(t, int32(2), deliveryCount)
+	t.Logf("redelivery after %v, configured backoff %v", redeliveryDelay, settings.RedeliveryBackoff)
+	assert.GreaterOrEqual(t, redeliveryDelay, settings.RedeliveryBackoff)
+}
+
 // TestGroupTypeShareConsumersShareAPartition runs two share group consumers on a topic with a single partition. Each
 // one blocks processing its first record until the other one received a record as well, which only succeeds if both
 // consume the same partition at the same time and neither of them locks records it does not process yet.
