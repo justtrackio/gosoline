@@ -90,7 +90,7 @@ func (s *stage) run(k *kernel) error {
 		return nil
 	})
 
-	return s.waitUntilHealthy()
+	return s.waitUntilHealthy(k)
 }
 
 func (s *stage) healthcheck() HealthCheckResult {
@@ -128,7 +128,7 @@ func (s *stage) healthcheck() HealthCheckResult {
 	return result
 }
 
-func (s *stage) waitUntilHealthy() error {
+func (s *stage) waitUntilHealthy(k *kernel) error {
 	var result HealthCheckResult
 
 	waitStart := s.clk.Now()
@@ -174,7 +174,11 @@ func (s *stage) waitUntilHealthy() error {
 				s.healthCheckSettings.Timeout,
 				strings.Join(unhealthyModules, ", "),
 			)
-		case <-s.ctx.Done():
+		// A stage context also ends when all its modules complete successfully.
+		// Thus, we must wait on the kernel and not the stage context here:
+		case <-k.ctx.Done():
+			return ErrKernelStopping
+		case <-k.stopping:
 			return ErrKernelStopping
 		case <-sleepTicker.Chan():
 		}
