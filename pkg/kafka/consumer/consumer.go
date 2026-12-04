@@ -45,14 +45,16 @@ func init() {
 	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNamePollDuration, "duration of a kafka consumer poll request")
 	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNameProcessDuration, "duration of processing one record batch in a kafka consumer callback")
 	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNameCommitDuration, "duration of a kafka consumer offset commit")
-	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNameSleepDuration, "time a kafka consumer waited to honour a configured consume delay")
+	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNameSleepDuration, "time a kafka consumer waited for a consume delay or redelivery backoff")
 	metric.RegisterHelp(metricNamespaceKafkaConsumer, metricNameRebalances, "consumer group rebalances a kafka consumer took part in")
 }
 
-// healthCheckKeepAliveFallback is the keep alive interval used while waiting out a consume delay if no health check
+// healthCheckKeepAliveFallback is the keep alive interval used while waiting out a configured delay if no health check
 // timeout is configured. Callers going through the config always have one (health.HealthCheckSettings defaults to 5m),
 // but a Settings literal may leave it at zero, and a non positive ticker interval is not valid.
 const healthCheckKeepAliveFallback = time.Second
+
+const redeliveryReleaseMargin = 2 * time.Second
 
 // ReaderFactory creates a Reader using the run context and the partition manager.
 // It is called at the start of Run to create the kgo client with the correct lifecycle context.
@@ -85,6 +87,12 @@ type consumer struct {
 }
 
 func NewConsumer(ctx context.Context, config cfg.Config, logger log.Logger, settings *Settings, name string) (Consumer, error) {
+	// NewReader validates as well, but only once the consumer runs. Checking here reports a misconfiguration while the
+	// application is still being assembled.
+	if err := settings.validateGroupType(); err != nil {
+		return nil, fmt.Errorf("invalid kafka consumer settings: %w", err)
+	}
+
 	conn, err := connection.ParseSettings(config, settings.Connection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse kafka connection settings for connection name %q: %w", settings.Connection, err)
@@ -211,15 +219,17 @@ func (c *consumer) runLoop(runCtx context.Context, process func(ctx context.Cont
 			return nil
 		}
 
-		processDuration, err := c.process(runCtx, fetches, process)
+		processStart := c.clock.Now()
+		redeliveryPause, err := c.processRecords(runCtx, fetches, process)
 		if err != nil {
 			if exec.IsRequestCanceled(err) {
 				return nil
 			}
 
-			return err
+			return fmt.Errorf("failed to process partitions: %w", err)
 		}
 
+		processDuration := float64((c.clock.Since(processStart) - redeliveryPause).Milliseconds())
 		c.writeProcessingMetrics(runCtx, pollDuration, processDuration)
 		c.allowRebalance()
 
@@ -231,7 +241,9 @@ func (c *consumer) runLoop(runCtx context.Context, process func(ctx context.Cont
 
 func (c *consumer) poll(ctx context.Context) (kgo.Fetches, float64, error) {
 	start := c.clock.Now()
-	result, err := c.executorPolling.Execute(ctx, c.pollRecords)
+	result, err := c.executorPolling.Execute(ctx, func(execCtx context.Context) (any, error) {
+		return c.pollRecords(execCtx, ctx)
+	})
 	if err != nil {
 		return kgo.Fetches{}, 0, fmt.Errorf("failed to poll records: %w", err)
 	}
@@ -244,19 +256,13 @@ func (c *consumer) poll(ctx context.Context) (kgo.Fetches, float64, error) {
 	return fetches, float64(c.clock.Since(start).Milliseconds()), nil
 }
 
-func (c *consumer) process(ctx context.Context, fetches kgo.Fetches, process func(ctx context.Context, record *kgo.Record) bool) (float64, error) {
-	start := c.clock.Now()
-	if err := c.processRecords(ctx, fetches, process); err != nil {
-		return 0, fmt.Errorf("failed to process partitions: %w", err)
-	}
-
-	return float64(c.clock.Since(start).Milliseconds()), nil
-}
-
 // waitForRecords idles for IdleWaitTime if the last poll returned nothing, so an empty topic does not turn the
 // poll loop into a busy loop. It returns early once runCtx is cancelled.
 func (c *consumer) waitForRecords(runCtx context.Context, fetches kgo.Fetches) error {
-	if fetches.NumRecords() > 0 {
+	// An empty share group poll already waited for records (see shareReader.PollRecords), and the share client only
+	// fetches while a poll waits, so waiting again would only delay the next fetch. A poll whose errors pollRecords
+	// logged and ignored still waits, as for other groups, so it does not retry at broker round trip speed.
+	if fetches.NumRecords() > 0 || (c.settings.GroupType == GroupTypeShare && len(fetches.Errors()) == 0) {
 		return nil
 	}
 
@@ -288,7 +294,9 @@ func (c *consumer) allowRebalance() {
 	c.healthCheckTimer.MarkHealthy()
 }
 
-func (c *consumer) pollRecords(ctx context.Context) (any, error) {
+// pollRecords polls once. ctx is the executor's context, which may outlive runCtx by the backoff cancel delay; a share
+// group poll waits on runCtx instead, so a shutdown ends it right away.
+func (c *consumer) pollRecords(ctx context.Context, runCtx context.Context) (any, error) {
 	select {
 	case <-ctx.Done():
 		return kgo.Fetches{}, ctx.Err()
@@ -297,8 +305,14 @@ func (c *consumer) pollRecords(ctx context.Context) (any, error) {
 
 	c.healthCheckTimer.MarkHealthy()
 
-	//nolint:staticcheck // We pass a nil context to prevent PollRecords from blocking when waiting for new messages.
-	fetches := c.reader.PollRecords(nil, c.settings.MaxPollRecords)
+	// A nil context keeps a consumer group poll from blocking when waiting for new messages. A share group poll has
+	// to wait for its fetch (see shareReader.PollRecords).
+	var pollCtx context.Context
+	if c.settings.GroupType == GroupTypeShare {
+		pollCtx = runCtx
+	}
+
+	fetches := c.reader.PollRecords(pollCtx, c.settings.MaxPollRecords)
 
 	if fetches.IsClientClosed() || exec.IsRequestCanceled(fetches.Err0()) {
 		return fetches, nil
@@ -332,9 +346,9 @@ func (c *consumer) pollRecords(ctx context.Context) (any, error) {
 	return fetches, errs
 }
 
-func (c *consumer) processRecords(ctx context.Context, fetches kgo.Fetches, process func(ctx context.Context, record *kgo.Record) bool) error {
+func (c *consumer) processRecords(ctx context.Context, fetches kgo.Fetches, process func(ctx context.Context, record *kgo.Record) bool) (time.Duration, error) {
 	if fetches.NumRecords() == 0 {
-		return nil
+		return 0, nil
 	}
 
 	workUnits := make([][]*kgo.Record, 0, fetches.NumRecords())
@@ -364,12 +378,12 @@ func (c *consumer) processRecords(ctx context.Context, fetches kgo.Fetches, proc
 		return c.processRecordWorkUnits(ctx, workUnits, process)
 
 	default:
-		return fmt.Errorf("unknown processing mode %s", c.settings.ProcessingMode)
+		return 0, fmt.Errorf("unknown processing mode %s", c.settings.ProcessingMode)
 	}
 }
 
 // processRecordWorkUnits processes the given work units with at most runnerCount of them in flight at the
-// same time and commits every record that was handed to the processing callback.
+// same time and commits their outcomes.
 //
 // Committing is only safe because of two invariants which have to be preserved by any change to this
 // function:
@@ -384,8 +398,9 @@ func (c *consumer) processRecords(ctx context.Context, fetches kgo.Fetches, proc
 // because CommitRecords commits the highest offset per partition: committing a set with a hole in it would
 // mark the records below that hole as consumed even though they were never processed. Invariant 1 also
 // relies on fetches.Records() returning the records of a partition in ascending offset order (see
-// processRecords).
-func (c *consumer) processRecordWorkUnits(ctx context.Context, workUnits [][]*kgo.Record, process func(ctx context.Context, record *kgo.Record) bool) error {
+// processRecords). Share groups hold failed records out of the committable set, which is safe because they
+// acknowledge each record on its own.
+func (c *consumer) processRecordWorkUnits(ctx context.Context, workUnits [][]*kgo.Record, process func(ctx context.Context, record *kgo.Record) bool) (time.Duration, error) {
 	sem := semaphore.NewWeighted(int64(c.runnerCount()))
 	result := &recordBatchResult{}
 
@@ -430,7 +445,7 @@ func (c *consumer) processRecordWorkUnits(ctx context.Context, workUnits [][]*kg
 	})
 
 	if err := cfn.Wait(); err != nil {
-		return fmt.Errorf("unexpected error during record processing: %w", err)
+		return 0, fmt.Errorf("unexpected error during record processing: %w", err)
 	}
 
 	c.logRecordsAffectedByExpiredProcessingDeadline(ctx, workUnits, result)
@@ -442,11 +457,58 @@ func (c *consumer) processRecordWorkUnits(ctx context.Context, workUnits [][]*kg
 	failed := int(result.failedCount())
 	c.writeConsumedMessages(ctx, total-failed, failed)
 
-	if err := c.commitRecords(ctx, result.records()); err != nil {
-		return fmt.Errorf("failed to commit records: %w", err)
+	redeliveryPause := c.releaseFailedRecords(ctx, result)
+	if err := c.commitRecords(ctx, result.committable); err != nil {
+		return 0, fmt.Errorf("failed to commit records: %w", err)
 	}
 
-	return nil
+	return redeliveryPause, nil
+}
+
+func (c *consumer) releaseFailedRecords(ctx context.Context, result *recordBatchResult) time.Duration {
+	if len(result.held) == 0 {
+		return 0
+	}
+
+	var earliestDeadline time.Time
+	for _, record := range result.held {
+		deadline := record.AcquisitionDeadline()
+		if !deadline.IsZero() && (earliestDeadline.IsZero() || deadline.Before(earliestDeadline)) {
+			earliestDeadline = deadline
+		}
+	}
+
+	var paused time.Duration
+	start := c.clock.Now()
+	if delay := c.redeliveryDelay(result.maxHeldDeliveryCount, start, earliestDeadline); delay > 0 {
+		c.sleepKeepingHealthy(ctx, delay)
+		paused = c.clock.Since(start)
+	}
+
+	for _, record := range result.held {
+		record.Ack(kgo.AckRelease)
+	}
+
+	return paused
+}
+
+func (c *consumer) redeliveryDelay(deliveryCount int32, now, deadline time.Time) time.Duration {
+	delay := c.settings.RedeliveryBackoff
+	limit := c.settings.RedeliveryBackoffMax
+	for ; deliveryCount > 1; deliveryCount-- {
+		if delay > limit/2 {
+			delay = limit
+
+			break
+		}
+		delay *= 2
+	}
+
+	if !deadline.IsZero() {
+		delay = min(delay, deadline.Sub(now.Add(redeliveryReleaseMargin)))
+	}
+
+	return max(0, delay)
 }
 
 // logRecordsAffectedByExpiredProcessingDeadline reports what an expired processing deadline cost, which the drain
@@ -462,13 +524,20 @@ func (c *consumer) logRecordsAffectedByExpiredProcessingDeadline(ctx context.Con
 		return
 	}
 
-	processedCount, totalCount := len(result.records()), 0
+	processedCount, totalCount := len(result.committable)+len(result.held), 0
 	for _, records := range workUnits {
 		totalCount += len(records)
 	}
 
-	c.logger.Error(ctx, "processing deadline expired while processing records: %d of %d records were handed to the callback (%d of them failed) and are committed regardless, the remaining %d were skipped and are consumed again",
-		processedCount, totalCount, result.failedCount(), totalCount-processedCount)
+	// A consumer group commits the offsets of every record handed to the callback, a share group only accepts the
+	// records whose processing succeeded and releases the failed ones for redelivery.
+	outcome := "are committed regardless"
+	if c.settings.GroupType == GroupTypeShare {
+		outcome = "are acknowledged by their result"
+	}
+
+	c.logger.Error(ctx, "processing deadline expired while processing records: %d of %d records were handed to the callback (%d of them failed) and %s, the remaining %d were skipped and are consumed again",
+		processedCount, totalCount, result.failedCount(), outcome, totalCount-processedCount)
 }
 
 func (c *consumer) processRecordWorkUnit(ctx, processingCtx context.Context, records []*kgo.Record, process func(ctx context.Context, record *kgo.Record) bool, result *recordBatchResult) error {
@@ -485,16 +554,40 @@ func (c *consumer) processRecordWorkUnit(ctx, processingCtx context.Context, rec
 			return nil
 		}
 
-		if ok := c.processWithRecovery(processingCtx, record, process); !ok {
+		ok := c.processWithRecovery(processingCtx, record, process)
+		if !ok {
 			result.markFailed()
 		}
 
-		result.addProcessed(record)
+		heldDeliveryCount := c.acknowledge(record, ok)
+		result.addProcessed(record, heldDeliveryCount)
 
 		c.healthCheckTimer.MarkHealthy()
 	}
 
 	return nil
+}
+
+// acknowledge accepts successful share group records. It releases failed ones at once without a redelivery backoff,
+// and otherwise returns their delivery count so they are held until the backoff ends.
+// Consumer groups commit offsets per batch instead (see commitRecords).
+func (c *consumer) acknowledge(record *kgo.Record, ok bool) int32 {
+	if c.settings.GroupType != GroupTypeShare {
+		return 0
+	}
+
+	if ok {
+		record.Ack(kgo.AckAccept)
+
+		return 0
+	}
+	if c.settings.RedeliveryBackoff <= 0 {
+		record.Ack(kgo.AckRelease)
+
+		return 0
+	}
+
+	return max(1, record.DeliveryCount())
 }
 
 // delayConsume waits until the given record is at least ConsumeDelay old, so downstream consumers only see data after a
@@ -524,9 +617,19 @@ func (c *consumer) delayConsume(ctx context.Context, record *kgo.Record) {
 	// clamp to the configured delay, as a record timestamped into the future has a negative age
 	durationToSleep := min(c.settings.ConsumeDelay-recordAge, c.settings.ConsumeDelay)
 
-	timer := c.clock.NewTimer(durationToSleep)
+	c.sleepKeepingHealthy(ctx, durationToSleep)
+}
+
+func (c *consumer) sleepKeepingHealthy(ctx context.Context, duration time.Duration) {
+	timer := c.clock.NewTimer(duration)
 	defer timer.Stop()
 
+	if c.waitKeepingHealthy(ctx, timer.Chan()) {
+		c.writeMetric(ctx, metricNameSleepDuration, float64(duration.Milliseconds()))
+	}
+}
+
+func (c *consumer) waitKeepingHealthy(ctx context.Context, done <-chan time.Time) bool {
 	c.healthCheckTimer.MarkHealthy()
 	ticker := c.clock.NewTicker(c.healthCheckKeepAliveInterval())
 	defer ticker.Stop()
@@ -534,18 +637,16 @@ func (c *consumer) delayConsume(ctx context.Context, record *kgo.Record) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-timer.Chan():
-			c.writeMetric(ctx, metricNameSleepDuration, float64(durationToSleep.Milliseconds()))
-
-			return
+			return false
+		case <-done:
+			return true
 		case <-ticker.Chan():
 			c.healthCheckTimer.MarkHealthy()
 		}
 	}
 }
 
-// healthCheckKeepAliveInterval returns how often the health check is marked healthy while waiting out a consume delay.
+// healthCheckKeepAliveInterval returns how often the health check is marked healthy during a configured delay.
 // Half the health check timeout leaves room for a delayed tick without turning unhealthy in between.
 func (c *consumer) healthCheckKeepAliveInterval() time.Duration {
 	if interval := c.settings.Healthcheck.Timeout / 2; interval > 0 {
@@ -768,32 +869,32 @@ type topicPartition struct {
 
 // recordBatchResult collects the outcome of processing a batch of record work units. Records are added in
 // completion order; CommitRecords only looks at the highest offset per partition, so the order is irrelevant
-// as long as the set of added records has no gaps (see processRecordWorkUnits).
+// as long as the committable records of an offset committing group have no gaps (see processRecordWorkUnits).
 type recordBatchResult struct {
-	lck       sync.Mutex
-	processed []*kgo.Record
-	failed    atomic.Int32
+	lck                  sync.Mutex
+	committable          []*kgo.Record
+	held                 []*kgo.Record
+	failed               atomic.Int32
+	maxHeldDeliveryCount int32
 }
 
-// addProcessed records that the given record was handed to the processing callback and may be committed.
-func (r *recordBatchResult) addProcessed(record *kgo.Record) {
+func (r *recordBatchResult) addProcessed(record *kgo.Record, heldDeliveryCount int32) {
 	r.lck.Lock()
 	defer r.lck.Unlock()
 
-	r.processed = append(r.processed, record)
+	if heldDeliveryCount > 0 {
+		r.held = append(r.held, record)
+		r.maxHeldDeliveryCount = max(r.maxHeldDeliveryCount, heldDeliveryCount)
+
+		return
+	}
+
+	r.committable = append(r.committable, record)
 }
 
 // markFailed counts a record whose processing callback reported a failure.
 func (r *recordBatchResult) markFailed() {
 	r.failed.Add(1)
-}
-
-// records returns all records which were handed to the processing callback.
-func (r *recordBatchResult) records() []*kgo.Record {
-	r.lck.Lock()
-	defer r.lck.Unlock()
-
-	return r.processed
 }
 
 // failedCount returns the number of records whose processing callback reported a failure.
