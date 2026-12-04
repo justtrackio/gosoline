@@ -81,6 +81,27 @@ func LogNewClientCreated(ctx context.Context, logger log.Logger, service string,
 	}).Info(ctx, "created new %s client %s", service, clientName)
 }
 
+// UnmarshalDefaultClientSettings reads cloud.aws.defaults.clients.default over
+// cloud.aws.defaults, without service-specific or named-client settings.
+func UnmarshalDefaultClientSettings(config cfg.Config, settings ClientSettingsAware) error {
+	var err error
+	var backoffSettings exec.BackoffSettings
+
+	defaultClientKey := GetDefaultsKey("default")
+
+	if err := config.UnmarshalKey(defaultClientKey, settings, clientSettingsDefaults()...); err != nil {
+		return fmt.Errorf("failed to unmarshal default client settings: %w", err)
+	}
+
+	if backoffSettings, err = exec.ReadBackoffSettings(config, defaultClientKey, "cloud.aws.defaults"); err != nil {
+		return fmt.Errorf("failed to unmarshal default client settings: %w", err)
+	}
+
+	settings.SetBackoff(backoffSettings)
+
+	return nil
+}
+
 func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, service string, name string) error {
 	var err error
 	var backoffSettings exec.BackoffSettings
@@ -94,19 +115,12 @@ func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, se
 	clientDefaultsKey := GetDefaultsKey(name)
 	defaultsKey := GetDefaultsKey("default")
 
-	defaults := []cfg.UnmarshalDefaults{
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials", "credentials"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials_cache", "credentials_cache"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.region", "region"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.endpoint", "endpoint"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.http_client", "http_client"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.assume_role", "assume_role"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.profile", "profile"),
-		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials_provider", "credentials_provider"),
+	defaults := append(
+		clientSettingsDefaults(),
 		cfg.UnmarshalWithDefaultsFromKey(defaultsKey, "."),
 		cfg.UnmarshalWithDefaultsFromKey(clientDefaultsKey, "."),
 		cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, "."),
-	}
+	)
 
 	if err := config.UnmarshalKey(clientsKey, settings, defaults...); err != nil {
 		panic(fmt.Errorf("failed to unmarshal client settings for %s: %w", clientsKey, err))
@@ -119,6 +133,19 @@ func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, se
 	settings.SetBackoff(backoffSettings)
 
 	return nil
+}
+
+func clientSettingsDefaults() []cfg.UnmarshalDefaults {
+	return []cfg.UnmarshalDefaults{
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials", "credentials"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials_cache", "credentials_cache"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.region", "region"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.endpoint", "endpoint"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.http_client", "http_client"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.assume_role", "assume_role"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.profile", "profile"),
+		cfg.UnmarshalWithDefaultsFromKey("cloud.aws.defaults.credentials_provider", "credentials_provider"),
+	}
 }
 
 func DefaultClientOptions(ctx context.Context, _ cfg.Config, logger log.Logger, clientConfig ClientConfigAware) ([]func(options *awsCfg.LoadOptions) error, error) {

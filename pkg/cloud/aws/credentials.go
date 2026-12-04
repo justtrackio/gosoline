@@ -49,7 +49,7 @@ func GetCredentialsProvider(ctx context.Context, settings ClientSettings) (aws.C
 		// Default order: profile (via GetCredentialsOption), static credentials, assume_role,
 		// then the SDK credential chain or integration-test credentials.
 	case credentialsProviderProfile:
-		return nil, fmt.Errorf("profiles should be used via awsCfg.WithSharedConfigProfile load option")
+		return getProfileCredentialsProvider(ctx, settings.Profile)
 	case credentialsProviderWebIdentity:
 		return getWebIdentityCredentialsProvider(ctx, settings)
 	case credentialsProviderAssumeRole:
@@ -84,6 +84,21 @@ func GetAssumeRoleCredentialsProvider(ctx context.Context, roleArn string) (aws.
 	stsClient := sts.NewFromConfig(conf)
 
 	return stscreds.NewAssumeRoleProvider(stsClient, roleArn), nil
+}
+
+func getProfileCredentialsProvider(ctx context.Context, profile string) (aws.CredentialsProvider, error) {
+	var err error
+	var conf aws.Config
+
+	if strings.TrimSpace(profile) == "" {
+		return nil, fmt.Errorf("profile is required")
+	}
+
+	if conf, err = awsCfg.LoadDefaultConfig(ctx, awsCfg.WithSharedConfigProfile(profile)); err != nil {
+		return nil, fmt.Errorf("can not load aws config for profile %q: %w", profile, err)
+	}
+
+	return conf.Credentials, nil
 }
 
 func getWebIdentityCredentialsProvider(ctx context.Context, settings ClientSettings) (aws.CredentialsProvider, error) {
