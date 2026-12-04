@@ -5,6 +5,7 @@
 - Wraps AWS SDK v2 clients with gosoline configuration, logging, retry, and naming helpers.
 - Provides credentials resolution for local dev, tests, and deployed runtimes.
 - `credentials_provider` selects `default`, `profile`, `assume_role`, or strict `web_identity`. Unset or empty selection uses `default`; custom client load options apply last.
+- For explicit `profile` selection, `GetCredentialsProvider` returns the SDK-resolved profile credentials provider; `GetCredentialsOption` applies the shared profile load option.
 
 ## Key areas
 - Client factories live beside each service (e.g., `sqs/`, `sns/`, `kinesis/`).

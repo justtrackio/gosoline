@@ -130,6 +130,13 @@ func TestExplicitProfileRequiresName(t *testing.T) {
 			})
 			require.ErrorContains(t, err, "profile is required")
 			assert.Nil(t, option)
+
+			provider, err := gosoAws.GetCredentialsProvider(t.Context(), gosoAws.ClientSettings{
+				CredentialsProvider: "profile",
+				Profile:             profile,
+			})
+			require.ErrorContains(t, err, "profile is required")
+			assert.Nil(t, provider)
 		})
 	}
 }
@@ -146,16 +153,29 @@ func TestExplicitProfileIgnoresOtherSettings(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "ambient-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
 	provider, err := gosoAws.GetCredentialsProvider(t.Context(), settings)
-	require.ErrorContains(t, err, "profiles should be used via awsCfg.WithSharedConfigProfile load option")
-	assert.Nil(t, provider)
+	require.NoError(t, err)
+	value, err := provider.Retrieve(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "profile-key", value.AccessKeyID)
+	assert.Equal(t, "profile-secret", value.SecretAccessKey)
 
 	option, err := gosoAws.GetCredentialsOption(t.Context(), settings)
 	require.NoError(t, err)
 	conf, err := awsCfg.LoadDefaultConfig(t.Context(), option)
 	require.NoError(t, err)
-	value, err := conf.Credentials.Retrieve(t.Context())
+	value, err = conf.Credentials.Retrieve(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "profile-key", value.AccessKeyID)
+}
+
+func TestProfileCredentialsProviderMissingProfile(t *testing.T) {
+	isolateAWSConfig(t)
+	provider, err := gosoAws.GetCredentialsProvider(t.Context(), gosoAws.ClientSettings{
+		CredentialsProvider: "profile",
+		Profile:             "missing",
+	})
+	require.ErrorContains(t, err, `can not load aws config for profile "missing"`)
+	assert.Nil(t, provider)
 }
 
 func TestExplicitAssumeRoleIgnoresOtherSettings(t *testing.T) {

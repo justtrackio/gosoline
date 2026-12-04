@@ -115,7 +115,12 @@ func UnmarshalClientSettings(config cfg.Config, settings ClientSettingsAware, se
 	clientDefaultsKey := GetDefaultsKey(name)
 	defaultsKey := GetDefaultsKey("default")
 
-	defaults := append(clientSettingsDefaults(), cfg.UnmarshalWithDefaultsFromKey(defaultsKey, "."), cfg.UnmarshalWithDefaultsFromKey(clientDefaultsKey, "."), cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, "."))
+	defaults := append(
+		clientSettingsDefaults(),
+		cfg.UnmarshalWithDefaultsFromKey(defaultsKey, "."),
+		cfg.UnmarshalWithDefaultsFromKey(clientDefaultsKey, "."),
+		cfg.UnmarshalWithDefaultsFromKey(defaultClientKey, "."),
+	)
 
 	if err := config.UnmarshalKey(clientsKey, settings, defaults...); err != nil {
 		panic(fmt.Errorf("failed to unmarshal client settings for %s: %w", clientsKey, err))
