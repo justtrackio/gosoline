@@ -95,6 +95,11 @@ func NewConsumer(ctx context.Context, config cfg.Config, logger log.Logger, sett
 		return nil, fmt.Errorf("failed to build full kafka topic name: %w", err)
 	}
 
+	fullGroupId, err := kafka.BuildFullConsumerGroupId(config, settings.GroupId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build full kafka consumer group id: %w", err)
+	}
+
 	healthCheckTimer, err := clock.NewHealthCheckTimer(settings.Healthcheck.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create healthcheck timer: %w", err)
@@ -103,7 +108,8 @@ func NewConsumer(ctx context.Context, config cfg.Config, logger log.Logger, sett
 	defaults := getConsumerDefaultMetrics(name, fullTopicName)
 	metricWriter := metric.NewWriter(metricNamespaceKafkaConsumer, defaults...)
 
-	if err = reslife.AddLifeCycleer(ctx, NewLifecycleManagerConsumer(name, fullTopicName, conn.Brokers)); err != nil {
+	lifecycle := NewLifecycleManagerConsumer(name, fullTopicName, fullGroupId, conn.Brokers)
+	if err = reslife.AddLifeCycleer(ctx, lifecycle); err != nil {
 		return nil, fmt.Errorf("failed to add kafka consumer lifecycle manager: %w", err)
 	}
 
