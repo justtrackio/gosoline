@@ -11,6 +11,7 @@ import (
 	"github.com/justtrackio/gosoline/pkg/clock"
 	"github.com/justtrackio/gosoline/pkg/encoding/json"
 	"github.com/justtrackio/gosoline/pkg/exec"
+	kafkaConsumerMocks "github.com/justtrackio/gosoline/pkg/kafka/consumer/mocks"
 	"github.com/justtrackio/gosoline/pkg/log"
 	logMocks "github.com/justtrackio/gosoline/pkg/log/mocks"
 	"github.com/justtrackio/gosoline/pkg/mdl"
@@ -26,6 +27,7 @@ import (
 	uuidMocks "github.com/justtrackio/gosoline/pkg/uuid/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 type nativeRetryTestInput struct {
@@ -1008,6 +1010,41 @@ func (s *ConsumerTestSuite) TestRun_AggregateMessageAtMostOnceAcksWhenAnyMessage
 		Consume(matcher.Context, mock.AnythingOfType("*string"), map[string]string{
 			stream.AttributeEncoding: stream.EncodingJson.String(),
 		}).
+		Return(true, nil).
+		Once()
+
+	s.NoError(s.consumer.Run(s.kernelCtx))
+}
+
+func (s *ConsumerTestSuite) TestRun_AggregateMessageShareGroupDoesNotAckWhenAnyMessageFails() {
+	s.settings.Retry.Enabled = false
+	s.input.Stop(s.T().Context())
+	kafkaConsumer := kafkaConsumerMocks.NewConsumer(s.T())
+	kafkaConsumer.EXPECT().Stop(matcher.Context).Once()
+	s.buildConsumerWithInput(stream.NewKafkaShareInputWithInterfaces(kafkaConsumer, nil))
+	s.expectRetryInputRun()
+
+	aggregate := stream.BuildAggregateMessage(`[{"body":"\"foo\"","attributes":{"encoding":"application/json"}},{"body":"\"bar\"","attributes":{"encoding":"application/json"}}]`)
+	record, err := stream.NewKafkaMessage(aggregate)
+	s.Require().NoError(err)
+
+	kafkaConsumer.EXPECT().Run(matcher.Context, mock.Anything).RunAndReturn(func(ctx context.Context, handler func(context.Context, *kgo.Record) bool) error {
+		s.False(handler(ctx, record), "Kafka has to redeliver the whole aggregate, as it can not redeliver the failed message alone")
+
+		return nil
+	}).Once()
+
+	s.callback.EXPECT().Run(matcher.Context).Return(nil).Once()
+	s.callback.EXPECT().
+		GetModel(mock.AnythingOfType("map[string]string")).
+		Return(mdl.Box(""), nil).
+		Twice()
+	s.callback.EXPECT().
+		Consume(matcher.Context, mock.AnythingOfType("*string"), mock.Anything).
+		Return(false, nil).
+		Once()
+	s.callback.EXPECT().
+		Consume(matcher.Context, mock.AnythingOfType("*string"), mock.Anything).
 		Return(true, nil).
 		Once()
 

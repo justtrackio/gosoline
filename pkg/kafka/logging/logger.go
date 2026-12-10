@@ -47,11 +47,11 @@ func (l kafkaLogger) Log(level kgo.LogLevel, msg string, keyvals ...any) {
 	case kgo.LogLevelError:
 		l.logger.WithFields(fields).Error(l.ctx, "%s", msg)
 	case kgo.LogLevelWarn:
-		l.logger.WithFields(fields).Warn(l.ctx, msg)
+		l.logger.WithFields(fields).Warn(l.ctx, "%s", msg)
 	case kgo.LogLevelInfo:
-		l.logger.WithFields(fields).Info(l.ctx, msg)
+		l.logger.WithFields(fields).Info(l.ctx, "%s", msg)
 	case kgo.LogLevelDebug:
-		l.logger.WithFields(fields).Debug(l.ctx, msg)
+		l.logger.WithFields(fields).Debug(l.ctx, "%s", msg)
 	default:
 	}
 }
