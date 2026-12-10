@@ -21,6 +21,7 @@ func newTestConfig() cfg.GosoConf {
 		},
 		"kafka": map[string]any{
 			"naming": map[string]any{
+				"group_pattern": "{app.name}-{groupId}",
 				"topic_pattern": "{app.name}-{topicId}",
 			},
 			"connection": map[string]any{
@@ -35,6 +36,7 @@ func newTestConfig() cfg.GosoConf {
 
 func newTestSettings() consumer.Settings {
 	return consumer.Settings{
+		GroupId:     "test-group",
 		TopicId:     "test-topic",
 		Healthcheck: health.HealthCheckSettings{Timeout: 5 * time.Minute},
 	}

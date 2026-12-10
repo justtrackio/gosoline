@@ -14,6 +14,7 @@ const MetadataKeyConsumers = "kafka.consumers"
 
 type ConsumerMetadata struct {
 	BootstrapServers []string `json:"bootstrap_servers"`
+	GroupId          string   `json:"group_id"`
 	Name             string   `json:"name"`
 	Topic            string   `json:"topic"`
 }
@@ -25,15 +26,14 @@ type LifecycleManagerConsumer interface {
 }
 
 type lifecycleManagerConsumer struct {
-	service *admin.Service
-	name    string
-	topic   string
-	brokers []string
+	service  *admin.Service
+	metadata ConsumerMetadata
 }
 
 var _ LifecycleManagerConsumer = &lifecycleManagerConsumer{}
 
-func NewLifecycleManagerConsumer(name string, topic string, brokers []string) reslife.LifeCycleerFactory {
+// NewLifecycleManagerConsumer creates a lifecycle factory using the resolved topic name and consumer group ID.
+func NewLifecycleManagerConsumer(name, topicName, groupId string, brokers []string) reslife.LifeCycleerFactory {
 	return func(ctx context.Context, config cfg.Config, logger log.Logger) (reslife.LifeCycleer, error) {
 		service, err := admin.NewService(ctx, logger, brokers)
 		if err != nil {
@@ -42,25 +42,24 @@ func NewLifecycleManagerConsumer(name string, topic string, brokers []string) re
 
 		return &lifecycleManagerConsumer{
 			service: service,
-			name:    name,
-			topic:   topic,
-			brokers: brokers,
+			metadata: ConsumerMetadata{
+				BootstrapServers: brokers,
+				GroupId:          groupId,
+				Name:             name,
+				Topic:            topicName,
+			},
 		}, nil
 	}
 }
 
 func (l *lifecycleManagerConsumer) GetId() string {
-	return fmt.Sprintf("kafka/%s/consumer", l.topic)
+	return "kafka/" + l.metadata.Topic + "/consumer/" + l.metadata.GroupId
 }
 
 func (l *lifecycleManagerConsumer) Create(ctx context.Context) error {
-	return l.service.CreateTopic(ctx, l.topic)
+	return l.service.CreateTopic(ctx, l.metadata.Topic)
 }
 
 func (l *lifecycleManagerConsumer) Register(_ context.Context) (key string, metadata any, err error) {
-	return MetadataKeyConsumers, ConsumerMetadata{
-		BootstrapServers: l.brokers,
-		Name:             l.name,
-		Topic:            l.topic,
-	}, nil
+	return MetadataKeyConsumers, l.metadata, nil
 }
