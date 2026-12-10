@@ -676,7 +676,7 @@ func (s *ConsumerTestSuite) TestRun_WaitsForCanceledInFlightProcessingBeforeStop
 	processingStarted := make(chan struct{})
 	inputStopped := make(chan struct{})
 	callbackStopped := make(chan struct{})
-	processingCanceled := make(chan struct{})
+	processingFinished := make(chan struct{})
 	processCtx, cancelProcess := context.WithCancel(s.T().Context())
 
 	s.inputStop = func(context.Context) {
@@ -687,6 +687,7 @@ func (s *ConsumerTestSuite) TestRun_WaitsForCanceledInFlightProcessingBeforeStop
 		Run(matcher.Context, mock.Anything).
 		RunAndReturn(func(_ context.Context, process stream.InputProcess) error {
 			process(processCtx, msg)
+			close(processingFinished)
 
 			return nil
 		}).
@@ -694,12 +695,17 @@ func (s *ConsumerTestSuite) TestRun_WaitsForCanceledInFlightProcessingBeforeStop
 	s.expectRetryInputRun()
 
 	s.callback.EXPECT().Run(matcher.Context).RunAndReturn(func(ctx context.Context) error {
+		defer close(callbackStopped)
+
 		close(callbackStarted)
 		<-ctx.Done()
 
-		close(callbackStopped)
-
-		return nil
+		select {
+		case <-processingFinished:
+			return nil
+		default:
+			return fmt.Errorf("callback stopped while message processing was still in flight")
+		}
 	}).Once()
 	s.callback.EXPECT().GetModel(mock.AnythingOfType("map[string]string")).Return(mdl.Box(""), nil).Once()
 	s.callback.EXPECT().Consume(matcher.Context, mock.AnythingOfType("*string"), map[string]string{
@@ -707,7 +713,6 @@ func (s *ConsumerTestSuite) TestRun_WaitsForCanceledInFlightProcessingBeforeStop
 	}).RunAndReturn(func(ctx context.Context, _ any, _ map[string]string) (bool, error) {
 		close(processingStarted)
 		<-ctx.Done()
-		close(processingCanceled)
 
 		return true, nil
 	}).Once()
@@ -732,11 +737,9 @@ func (s *ConsumerTestSuite) TestRun_WaitsForCanceledInFlightProcessingBeforeStop
 	<-inputStopped
 
 	select {
-	case <-processingCanceled:
-	case <-callbackStopped:
-		s.Fail("callback stopped while message processing was still in flight")
+	case <-processingFinished:
 	case <-time.After(time.Second):
-		s.FailNow("processing context was not canceled during shutdown")
+		s.FailNow("message processing did not finish during shutdown")
 	}
 
 	select {
