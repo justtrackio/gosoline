@@ -47,6 +47,7 @@ func configureSubscriberTransport(config cfg.GosoConf, settings subscriberTransp
 	}
 	retained := make(map[string]any, len(subscribers))
 	var options []cfg.Option
+	consumers := make(map[string]map[string]any)
 	for name, subscriber := range subscribers {
 		source, err := UnmarshalSubscriberSourceModel(config, name)
 		if err != nil {
@@ -64,11 +65,16 @@ func configureSubscriberTransport(config cfg.GosoConf, settings subscriberTransp
 			continue
 		}
 
-		inputOptions, err := subscriberKafkaTransportOptions(config, name, source, settings.RetryQueueID)
+		inputOptions, err := subscriberKafkaTransportOptions(config, name, source, settings.RetryQueueID, consumers)
 		if err != nil {
 			return false, err
 		}
 		options = append(options, inputOptions...)
+	}
+	for key, overrides := range consumers {
+		for field, value := range overrides {
+			options = append(options, cfg.WithConfigSetting(key+"."+field, value))
+		}
 	}
 
 	// Msier goes through cfg's value setter, rather than its recursive map merge.
@@ -79,7 +85,11 @@ func configureSubscriberTransport(config cfg.GosoConf, settings subscriberTransp
 	return true, config.Option(options...)
 }
 
-func subscriberKafkaTransportOptions(config cfg.Config, name string, source SubscriberModel, retryQueueID string) ([]cfg.Option, error) {
+func subscriberKafkaTransportOptions(config cfg.Config, name string, source SubscriberModel, retryQueueID string, consumers map[string]map[string]any) ([]cfg.Option, error) {
+	previous, err := GetSubscriberFQN(config, name, source)
+	if err != nil {
+		return nil, err
+	}
 	source.Shared = true
 	consumer, err := GetSubscriberFQN(config, name, source)
 	if err != nil {
@@ -87,6 +97,11 @@ func subscriberKafkaTransportOptions(config cfg.Config, name string, source Subs
 	}
 	inputKey := stream.ConfigurableInputKey(consumer)
 	consumerKey := stream.ConfigurableConsumerKey(consumer)
+	if previous != consumer {
+		if err := mergeSubscriberConsumerOverrides(config, previous, consumer, consumers); err != nil {
+			return nil, err
+		}
+	}
 
 	options := []cfg.Option{
 		cfg.WithConfigSetting(GetSubscriberConfigKey(name)+".input", stream.InputTypeKafka),
@@ -97,9 +112,9 @@ func subscriberKafkaTransportOptions(config cfg.Config, name string, source Subs
 	if err != nil {
 		return nil, err
 	}
-	// Preserve the test environment's in-memory input and retry overrides on reprocessing.
+	// In-memory fixture inputs must not retain the profile's first-pass SQS retry.
 	if inputType == stream.InputTypeInMemory {
-		return options, nil
+		return append(options, cfg.WithConfigSetting(consumerKey+".retry.enabled", false)), nil
 	}
 
 	return append(options,
