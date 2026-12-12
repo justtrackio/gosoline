@@ -159,6 +159,10 @@ func handlePublisherOutputTypeKafka(config cfg.Config, publisherSettings *Publis
 	outputSettings.TopicId = publisherSettings.Name
 	outputSettings.Tracing.Enabled = false
 
+	if publisherSettings.Shared {
+		outputSettings.TopicId = sharedName
+	}
+
 	return &outputSettings, nil
 }
 

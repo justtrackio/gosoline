@@ -92,10 +92,12 @@ func initTransformers(ctx context.Context, config cfg.Config, logger log.Logger,
 		if _, ok := transformerFactories[modelIdString]; !ok {
 			return nil, fmt.Errorf("can not create transformers: there is no transformer for subscriber %s with modelId %q", name, modelIdString)
 		}
+		transformers[modelIdString] = nil
 	}
 
-	for modelId, versionedFactories := range transformerFactories {
-		transformers[modelId] = make(map[int]ModelTransformer)
+	for modelId := range transformers {
+		versionedFactories := transformerFactories[modelId]
+		transformers[modelId] = make(map[int]ModelTransformer, len(versionedFactories))
 
 		for version, factory := range versionedFactories {
 			if transformers[modelId][version], err = factory(ctx, config, logger); err != nil {
