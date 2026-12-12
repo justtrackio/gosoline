@@ -31,20 +31,19 @@ func SubscriberFactory(ctx context.Context, config cfg.Config, logger log.Logger
 	}
 
 	modules := make(map[string]kernel.ModuleFactory)
+	inputs := make(map[string]string)
 
 	for name, subscriberSettings := range settings.Subscribers {
 		if subscriberFQN, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
 			return nil, fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
 		}
 
-		if _, ok := modules[subscriberFQN]; ok {
-			// Kafka shares the source stream, independently of each model's output identity.
-			if subscriberSettings.SourceModel.Shared && (subscriberSettings.Input == stream.InputTypeKafka || subscriberSettings.TargetModel.Shared) {
-				continue
-			}
-
-			// Reusing a consumer for distinct inputs would subscribe to only part of the data.
-			return nil, fmt.Errorf("duplicate subscriber name %q for source model %q", subscriberFQN, subscriberSettings.SourceModel)
+		isNew, err := registerSubscriberInput(inputs, subscriberFQN, subscriberSettings)
+		if err != nil {
+			return nil, err
+		}
+		if !isNew {
+			continue
 		}
 
 		callbackFactory := NewSubscriberCallbackFactory(core, subscriberSettings.SourceModel, subscriberSettings.PersistGraceTime)
@@ -52,4 +51,24 @@ func SubscriberFactory(ctx context.Context, config cfg.Config, logger log.Logger
 	}
 
 	return modules, nil
+}
+
+func registerSubscriberInput(inputs map[string]string, subscriberFQN string, settings *SubscriberSettings) (bool, error) {
+	existingInput, exists := inputs[subscriberFQN]
+	if !exists {
+		inputs[subscriberFQN] = settings.Input
+
+		return true, nil
+	}
+	if existingInput != settings.Input {
+		return false, fmt.Errorf("conflicting input transports for subscriber %q: %q and %q", subscriberFQN, existingInput, settings.Input)
+	}
+
+	// Kafka shares the source stream, independently of each model's output identity.
+	if settings.SourceModel.Shared && (settings.Input == stream.InputTypeKafka || settings.TargetModel.Shared) {
+		return false, nil
+	}
+
+	// Reusing a consumer for distinct inputs would subscribe to only part of the data.
+	return false, fmt.Errorf("duplicate subscriber name %q for source model %q", subscriberFQN, settings.SourceModel)
 }

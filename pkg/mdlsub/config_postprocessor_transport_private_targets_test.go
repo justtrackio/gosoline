@@ -84,3 +84,39 @@ func profilePrivateOutputFactory(targets map[string]mdlsub.SubscriberModel, pers
 		return outputs, nil
 	}
 }
+
+func TestSubscriberFactoryRejectsConflictingSharedTransports(t *testing.T) {
+	for _, tc := range []struct {
+		name, clientInput, countryInput string
+	}{
+		{name: "client-sns-country-kafka", clientInput: stream.InputTypeSns, countryInput: stream.InputTypeKafka},
+		{name: "client-kafka-country-sns", clientInput: stream.InputTypeKafka, countryInput: stream.InputTypeSns},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := subscriberProfileConfig(t, false)
+			require.NoError(t, config.Option(
+				cfg.WithConfigSetting("mdlsub.subscribers.client-v0.input", tc.clientInput),
+				cfg.WithConfigSetting("mdlsub.subscribers.country.input", tc.countryInput),
+				cfg.WithConfigSetting("mdlsub.subscribers.client-v0.target.shared", false),
+				cfg.WithConfigSetting("mdlsub.subscribers.country.target.shared", false),
+			))
+			require.NoError(t, applySubscriberTransport(config))
+			var writes []int
+			outputs := make(map[string]string)
+			for _, alias := range []string{"transport-profile-store", "transport-profile-cleanup"} {
+				mdlsub.AddOutput(alias, profileOutputFactory(outputs, &writes))
+			}
+			transformer := mdlsub.NewGenericTransformer[profileModel, profileModel](profileTransformer{})
+			factory := mdlsub.NewSubscriberFactory(mdlsub.TransformerMapTypeVersionFactories{
+				"mcoins.marketing.catalog.client":  {0: transformer},
+				"mcoins.marketing.catalog.country": {0: transformer},
+			})
+			modules, err := factory(appctx.WithContainer(t.Context()), config, log.NewLogger())
+			require.ErrorContains(t, err, "conflicting input transports")
+			require.ErrorContains(t, err, stream.InputTypeSns)
+			require.ErrorContains(t, err, stream.InputTypeKafka)
+			require.Nil(t, modules)
+			require.Empty(t, writes)
+		})
+	}
+}
