@@ -38,12 +38,12 @@ func SubscriberFactory(ctx context.Context, config cfg.Config, logger log.Logger
 		}
 
 		if _, ok := modules[subscriberFQN]; ok {
-			if subscriberSettings.SourceModel.Shared && subscriberSettings.TargetModel.Shared {
+			// Kafka shares the source stream, independently of each model's output identity.
+			if subscriberSettings.SourceModel.Shared && (subscriberSettings.Input == stream.InputTypeKafka || subscriberSettings.TargetModel.Shared) {
 				continue
 			}
 
-			// if two subscribers result in the same FQN, then they must both be shared. as this is not the case, we have a misconfigured app
-			// and should report this as an error (otherwise, we would just subscribe to part of the data we need to)
+			// Reusing a consumer for distinct inputs would subscribe to only part of the data.
 			return nil, fmt.Errorf("duplicate subscriber name %q for source model %q", subscriberFQN, subscriberSettings.SourceModel)
 		}
 
