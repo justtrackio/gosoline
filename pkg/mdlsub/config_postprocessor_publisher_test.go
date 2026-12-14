@@ -11,19 +11,30 @@ import (
 )
 
 func TestKafkaPublisherSubscriberTopics(t *testing.T) {
-	for _, shared := range []bool{false, true} {
+	for _, tc := range []struct {
+		group, sharedTopic string
+	}{
+		{group: "management"},
+		{group: "management", sharedTopic: "entities"},
+		{group: "catalog", sharedTopic: "publisher"},
+	} {
 		for _, modelName := range []string{"app", "network"} {
-			t.Run(modelName+map[bool]string{false: "/dedicated", true: "/shared"}[shared], func(t *testing.T) {
+			shared := tc.sharedTopic != ""
+			t.Run(tc.group+"/"+modelName+"/"+tc.sharedTopic, func(t *testing.T) {
 				config := cfg.New(map[string]any{
 					"app": map[string]any{
 						"name":      "subscriber",
 						"env":       "test",
 						"namespace": "{app.name}",
 					},
+					"mdlsub": map[string]any{
+						"shared_kafka_topics": map[string]any{"management": "entities"},
+					},
 				})
 				modelId := mdl.ModelId{
 					Name:          modelName,
-					Application:   "management",
+					Application:   tc.group,
+					Tags:          map[string]string{"group": tc.group},
 					Env:           "test",
 					DomainPattern: "{app.name}",
 				}
@@ -53,15 +64,15 @@ func TestKafkaPublisherSubscriberTopics(t *testing.T) {
 				subscribedTopic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
 				require.NoError(t, err)
 
-				topicId := modelName
+				topicId, groupSuffix := modelName, modelName
 				if shared {
-					topicId = "publisher"
+					topicId, groupSuffix = tc.sharedTopic, "publisher"
 				}
-				require.Equal(t, "management-"+topicId, publishedTopic)
+				require.Equal(t, tc.group+"-"+topicId, publishedTopic)
 				require.Equal(t, publishedTopic, subscribedTopic)
 				groupId, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
 				require.NoError(t, err)
-				require.Equal(t, "subscriber-subscriber-"+topicId, groupId)
+				require.Equal(t, "subscriber-subscriber-"+groupSuffix, groupId)
 			})
 		}
 	}

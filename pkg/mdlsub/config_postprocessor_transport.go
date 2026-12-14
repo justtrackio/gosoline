@@ -117,10 +117,15 @@ func subscriberKafkaTransportOptions(config cfg.Config, name string, source Subs
 		return append(options, cfg.WithConfigSetting(consumerKey+".retry.enabled", false)), nil
 	}
 
+	topicId, err := sharedKafkaTopicId(config, source.Tags["group"])
+	if err != nil {
+		return nil, err
+	}
+
 	return append(options,
 		cfg.WithConfigSetting(inputKey+".type", stream.InputTypeKafka),
 		cfg.WithConfigSetting(inputKey+".tags.group", source.Tags["group"]),
-		cfg.WithConfigSetting(inputKey+".topic_id", sharedName),
+		cfg.WithConfigSetting(inputKey+".topic_id", topicId),
 		cfg.WithConfigSetting(inputKey+".processing_mode", kafkaConsumer.ProcessingModeOrdered),
 		cfg.WithConfigSetting(inputKey+".start_offset", kafkaConsumer.FirstOffset),
 		cfg.WithConfigSetting(consumerKey+".retry.enabled", true),

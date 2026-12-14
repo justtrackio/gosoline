@@ -35,6 +35,7 @@ app:
   tags: {group: consumer-service}
 mdlsub:
   transport: {source_group: catalog}
+  shared_kafka_topics: {catalog: entities}
   subscribers:
     client-v0:
       output: transport-profile-store
@@ -133,10 +134,10 @@ func TestSubscriberTransportConfig(t *testing.T) {
 				assert.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
 				assert.Equal(t, kafkaConsumer.FirstOffset, input.StartOffset)
 				assert.Equal(t, 17, input.MaxPollRecords)
-				assert.Equal(t, "publisher", input.TopicId)
+				assert.Equal(t, "entities", input.TopicId)
 				topic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
 				require.NoError(t, err)
-				assert.Equal(t, "catalog-publisher", topic)
+				assert.Equal(t, "catalog-entities", topic)
 				group, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
 				require.NoError(t, err)
 				assert.Equal(t, "test-consumer-service-subscriber", group)
