@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/justtrackio/gosoline/pkg/application"
 	"github.com/justtrackio/gosoline/pkg/cfg"
@@ -46,13 +45,6 @@ func WithHelp(name string, description string) Option {
 		cli.Cmd(Cmd{
 			Name:        helpFlagName,
 			Description: "help about any command. call help <command> [<subcommand>] for further usage.",
-			AppOptions: []application.Option{
-				application.WithModuleFactory("main", func(ctx context.Context, config cfg.Config, logger log.Logger) (kernelPkg.Module, error) {
-					return kernelPkg.NewModuleFunc(func(ctx context.Context) error {
-						return cli.writeHelp(os.Stdout, trimHelpCommand(cli.input.Arguments)...)
-					}), nil
-				}),
-			},
 		})
 	}
 }

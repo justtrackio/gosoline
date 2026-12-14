@@ -52,7 +52,7 @@ func NewCli(options ...Option) *Cli {
 	return &Cli{
 		Router:         router,
 		helpLineLength: defaultHelpLineLength,
-		flags:          nil,
+		flags:          []Flag{{Long: "config", Short: "c", Kind: FlagKindList, Description: "path to a YAML configuration file (repeatable)"}},
 		cliOptions:     options,
 		appOptions:     defaultAppOptions,
 	}
@@ -61,27 +61,30 @@ func NewCli(options ...Option) *Cli {
 // Run parses process arguments, resolves the selected command, and starts the configured gosoline application.
 func (c *Cli) Run() {
 	var err error
+	var blueprint *Blueprint
 
 	for _, opt := range c.cliOptions {
 		opt(c)
 	}
 
 	if c.input, err = NewInputWithRouter(os.Args[1:], c.Router, c.flags...); err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
-	if hasHelpFlag(c.input) {
-		if err := c.writeHelp(os.Stdout, c.input.Arguments...); err != nil {
-			fmt.Println(err)
+	_, helpCommandRegistered := c.cmds[helpFlagName]
+
+	helpCommand := helpCommandRegistered && len(c.input.Arguments) > 0 && c.input.Arguments[0] == helpFlagName
+	if hasHelpFlag(c.input) || helpCommand {
+		if err := c.writeHelp(os.Stdout, trimHelpCommand(c.input.Arguments)...); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 
 		return
 	}
 
-	blueprint, err := NewBlueprint(c.Router, c.input, c.flags...)
-	if err != nil {
+	if blueprint, err = NewBlueprint(c.Router, c.input, c.flags...); err != nil {
 		if cmdErr, ok := err.(*cmdNotFoundError); ok {
 			if err := c.writeCmdNotFound(os.Stderr, os.Stdout, cmdErr); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -94,6 +97,10 @@ func (c *Cli) Run() {
 		os.Exit(1)
 	}
 
+	c.runApp(blueprint)
+}
+
+func (c *Cli) runApp(blueprint *Blueprint) {
 	appOptions := funk.Concat(c.appOptions, blueprint.AppOptions)
 	appOptions = append(appOptions, application.WithConfigSetting("cli.cmd", blueprint.Cmd))
 	appOptions = append(appOptions, application.WithConfigSetting("cli.args", blueprint.Args))
@@ -101,19 +108,18 @@ func (c *Cli) Run() {
 	for _, flag := range blueprint.Flags {
 		appOptions = append(appOptions, flag.AppOptions...)
 
-		key := fmt.Sprintf("cli.flags.%s", strings.ReplaceAll(flag.Key, "-", "_"))
-		appOptions = append(appOptions, application.WithConfigSetting(key, flag.Value))
+		if flag.Key == "config" {
+			for _, path := range flag.Value.([]string) {
+				appOptions = append(appOptions, application.WithConfigFile(path, "yml"))
+			}
+		}
 
 		if flag.CustomKey != "" {
 			appOptions = append(appOptions, application.WithConfigSetting(flag.CustomKey, flag.Value))
 		}
 	}
 
-	c.runApp(appOptions, blueprint.Cmd)
-}
-
-func (c *Cli) runApp(appOptions []application.Option, helpPath []string) {
-	ctx := appctx.WithContainer(context.Background())
+	ctx := blueprint.flagsContext(appctx.WithContainer(context.Background()))
 	config := cfg.New(map[string]any{
 		"app": map[string]any{
 			"env":  "dev",
@@ -125,12 +131,13 @@ func (c *Cli) runApp(appOptions []application.Option, helpPath []string) {
 
 	var err error
 	var ker kernelPkg.Kernel
+
 	if ker, err = application.NewWithInterfaces(ctx, config, logger, appOptions...); err != nil {
-		if c.writeHelpForNoModules(err, os.Stdout, os.Stderr, helpPath) {
+		if c.writeHelpForNoModules(err, os.Stdout, os.Stderr, blueprint.Cmd) {
 			os.Exit(1)
 		}
 
-		fmt.Printf("can not build application: %v\n", err)
+		fmt.Fprintf(os.Stderr, "can not build application: %v\n", err)
 		os.Exit(1)
 	}
 

@@ -142,6 +142,14 @@ The metric emission contract is versioned by `metric.SchemaVersion` and publishe
 | `encoding/` | Encoding utilities |
 | `validation/` | Input validation |
 
+## CLI flag isolation
+
+`cli.UnmarshalFlags[T](ctx)` binds only parsed flags and `Flag.Default` values,
+using `cfg` field tags and `validate` tags. It does not read environment variables,
+configuration files, or struct `default` tags. Regular application configuration
+remains separate. `Cli` owns repeatable `--config/-c` parsing and file loading;
+do not add a second argv parser. See `pkg/cli/README.md` for flag kinds and errors.
+
 ## Naming conventions and resource macros
 
 Gosoline uses a macro system for consistent resource naming across AWS services and data stores.

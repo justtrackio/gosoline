@@ -14,23 +14,76 @@ func TestBooleanInput(t *testing.T) {
 		{Long: "quiet", Short: "q", Kind: cli.FlagKindBool},
 		{Long: "label", Short: "l", Kind: cli.FlagKindString},
 	}
-	for _, tc := range []struct {
+
+	cases := []struct {
 		name      string
 		args      []string
 		wantArgs  []string
 		wantFlags []cli.InputFlag
 	}{
-		{"before positionals", []string{"clone", "--worktrees", "prh:marketing", "wt-test"}, []string{"clone", "prh:marketing", "wt-test"}, []cli.InputFlag{{Name: "worktrees", Value: "true"}}},
-		{"before command", []string{"--worktrees", "clone", "topic"}, []string{"clone", "topic"}, []cli.InputFlag{{Name: "worktrees", Value: "true"}}},
-		{"short switch", []string{"-w", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "w", Value: "true"}}},
-		{"explicit false", []string{"--worktrees=false", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "worktrees", Value: "false"}}},
-		{"short explicit false", []string{"-w=false", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "w", Value: "false"}}},
-		{"false is positional", []string{"--worktrees", "false"}, []string{"false"}, []cli.InputFlag{{Name: "worktrees", Value: "true"}}},
-		{"combined switches", []string{"-wq", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "w", Value: "true"}, {Name: "q", Value: "true"}}},
-		{"string flag", []string{"--label", "bug", "--worktrees", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "label", Value: "bug"}, {Name: "worktrees", Value: "true"}}},
-		{"separator", []string{"--worktrees", "--", "--quiet", "-w"}, []string{"--quiet", "-w"}, []cli.InputFlag{{Name: "worktrees", Value: "true"}}},
-		{"help before command", []string{"--help", "clone"}, []string{"clone"}, []cli.InputFlag{{Name: "help", Value: "true"}}},
-	} {
+		{
+			"before positionals",
+			[]string{"clone", "--worktrees", "prh:marketing", "wt-test"},
+			[]string{"clone", "prh:marketing", "wt-test"},
+			[]cli.InputFlag{{Name: "worktrees", Value: "true"}},
+		},
+		{
+			"before command",
+			[]string{"--worktrees", "clone", "topic"},
+			[]string{"clone", "topic"},
+			[]cli.InputFlag{{Name: "worktrees", Value: "true"}},
+		},
+		{
+			"short switch",
+			[]string{"-w", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "w", Value: "true"}},
+		},
+		{
+			"explicit false",
+			[]string{"--worktrees=false", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "worktrees", Value: "false"}},
+		},
+		{
+			"short explicit false",
+			[]string{"-w=false", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "w", Value: "false"}},
+		},
+		{
+			"false is positional",
+			[]string{"--worktrees", "false"},
+			[]string{"false"},
+			[]cli.InputFlag{{Name: "worktrees", Value: "true"}},
+		},
+		{
+			"combined switches",
+			[]string{"-wq", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "w", Value: "true"}, {Name: "q", Value: "true"}},
+		},
+		{
+			"string flag",
+			[]string{"--label", "bug", "--worktrees", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "label", Value: "bug"}, {Name: "worktrees", Value: "true"}},
+		},
+		{
+			"separator",
+			[]string{"--worktrees", "--", "--quiet", "-w"},
+			[]string{"--quiet", "-w"},
+			[]cli.InputFlag{{Name: "worktrees", Value: "true"}},
+		},
+		{
+			"help before command",
+			[]string{"--help", "clone"},
+			[]string{"clone"},
+			[]cli.InputFlag{{Name: "help", Value: "true"}},
+		},
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input, err := cli.NewInputWithArgs(tc.args, flags...)
 			require.NoError(t, err)
@@ -41,7 +94,7 @@ func TestBooleanInput(t *testing.T) {
 }
 
 func TestBooleanBlueprint(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		name         string
 		args         []string
 		defaultValue string
@@ -52,23 +105,27 @@ func TestBooleanBlueprint(t *testing.T) {
 		{name: "default true", defaultValue: "true", want: true},
 		{name: "bare switch", args: []string{"--enabled"}, want: true},
 		{name: "explicit false", args: []string{"--enabled=false"}, defaultValue: "true"},
-		{name: "last occurrence wins", args: []string{"--enabled=false", "--enabled"}, want: true},
+		{name: "repeated switch", args: []string{"--enabled=false", "--enabled"}, wantError: true},
 		{name: "invalid value", args: []string{"--enabled=wrong"}, wantError: true},
 		{name: "empty value", args: []string{"--enabled="}, wantError: true},
 		{name: "invalid default", defaultValue: "wrong", wantError: true},
-	} {
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			flag := cli.Flag{Long: "enabled", Kind: cli.FlagKindBool, Default: tc.defaultValue, CfgKey: "feature.enabled"}
 			router := cli.NewRouter(nil)
 			router.Cmd(cli.Cmd{Name: "run", Flags: []cli.Flag{flag}})
 			input, err := cli.NewInputWithArgs(append([]string{"run"}, tc.args...), flag)
-			require.NoError(t, err)
-			blueprint, err := cli.NewBlueprint(router, input)
+
 			if tc.wantError {
-				require.ErrorContains(t, err, "invalid boolean value")
+				require.Error(t, err)
 
 				return
 			}
+
+			require.NoError(t, err)
+			blueprint, err := cli.NewBlueprint(router, input)
 			require.NoError(t, err)
 			require.Len(t, blueprint.Flags, 1)
 			assert.Equal(t, tc.want, blueprint.Flags[0].Value)
@@ -85,7 +142,7 @@ func TestRouterBooleanFlagScopes(t *testing.T) {
 	issues.Cmd(cli.Cmd{Name: "create", Flags: []cli.Flag{{Long: "labels", Short: "l", Kind: cli.FlagKindList}}})
 	globals := []cli.Flag{{Long: "yes", Short: "y", Kind: cli.FlagKindBool}, {Long: "config", Short: "c"}}
 
-	for _, tc := range []struct {
+	cases := []struct {
 		name     string
 		args     []string
 		wantCmd  []string
@@ -105,7 +162,9 @@ func TestRouterBooleanFlagScopes(t *testing.T) {
 		{"group boolean before subcommand", []string{"issues", "--verbose", "create"}, []string{"issues", "create"}, []string{}, "verbose", true},
 		{"global string before command", []string{"--config", "settings.yaml", "clone", "topic"}, []string{"clone"}, []string{"topic"}, "config", "settings.yaml"},
 		{"combined aliases", []string{"issues", "-yl"}, []string{"issues"}, []string{}, "list", true},
-	} {
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input, err := cli.NewInputWithRouter(tc.args, router, globals...)
 			require.NoError(t, err)
@@ -113,6 +172,7 @@ func TestRouterBooleanFlagScopes(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantCmd, blueprint.Cmd)
 			assert.Equal(t, tc.wantArgs, blueprint.Args)
+
 			for _, flag := range blueprint.Flags {
 				if flag.Key == tc.key {
 					assert.Equal(t, tc.value, flag.Value)
@@ -120,6 +180,7 @@ func TestRouterBooleanFlagScopes(t *testing.T) {
 					return
 				}
 			}
+
 			t.Fatalf("missing flag %s", tc.key)
 		})
 	}

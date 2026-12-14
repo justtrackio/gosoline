@@ -7,12 +7,13 @@ import "slices"
 // before command names and preserves aliases with different kinds across commands.
 func NewInputWithRouter(args []string, router *Router, globalFlags ...Flag) (*Input, error) {
 	for _, scope := range inputFlagScopes(router, nil, globalFlags) {
-		input, err := NewInputWithArgs(args, scope.flags...)
-		if err != nil {
-			continue
-		}
+		input, err := newInputWithArgs(args, scope.flags...)
 
 		if scope.matches(input.Arguments) {
+			if err != nil {
+				return nil, err
+			}
+
 			return input, nil
 		}
 	}
@@ -59,6 +60,8 @@ func inputFlagScopes(router *Router, path []string, inherited []Flag) []inputFla
 			isDefault: true,
 		})
 	}
+
+	scopes = append(scopes, inputFlagScope{path: path, flags: inherited, isDefault: true})
 
 	return scopes
 }

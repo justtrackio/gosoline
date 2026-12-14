@@ -25,6 +25,9 @@ func main() {
 		Name: "flagged",
 		Flags: []cli.Flag{
 			{Short: "s", Long: "short", CfgKey: "", Default: "Hubert", Description: ""},
+			{Long: "count", Kind: cli.FlagKindInt, Default: "10"},
+			{Long: "execute", Kind: cli.FlagKindBool},
+			{Long: "confirm"},
 		},
 		AppOptions: []application.Option{
 			application.WithModuleFactory("main", cliDebug),
@@ -34,16 +37,23 @@ func main() {
 	root.Run()
 }
 
+type flags struct {
+	Short   string `cfg:"short"`
+	Count   int64  `cfg:"count"`
+	Execute bool   `cfg:"execute"`
+	Confirm string `cfg:"confirm" validate:"required_if=Execute true"`
+}
+
 var cliDebug = cli.WithRunFunc(func(ctx context.Context, config cfg.Config, logger log.Logger) (kernel.ModuleRunFunc, error) {
+	var err error
+	var settings *flags
+
+	if settings, err = cli.UnmarshalFlags[flags](ctx); err != nil {
+		return nil, err
+	}
+
 	return func(ctx context.Context) error {
-		var err error
-		var flags map[string]any
-
-		if flags, err = config.GetStringMap("cli"); err != nil {
-			return err
-		}
-
-		fmt.Println(flags)
+		fmt.Println(settings)
 
 		return nil
 	}, nil

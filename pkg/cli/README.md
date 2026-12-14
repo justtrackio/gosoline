@@ -1,32 +1,80 @@
 # CLI flags
 
-Declare boolean switches with `Kind: cli.FlagKindBool`:
+Declare flags on `Cmd.Flags`, `Group.Flags`, or globally with `WithFlag`.
+Commands inherit their group and global flags, not flags from other commands.
+Flags can appear before or after the selected command. `Cli.Run` rejects invalid
+input on stderr before it builds the application. There is one parser, with no
+legacy or strict-mode option.
+
+Unknown flags, missing values, invalid typed values, and repeated scalar flags
+are errors. Short and long aliases count as the same flag. Only lists repeat.
+`--` stops flag parsing. Grouped short flags must all be boolean switches.
+
+| Kind | Value |
+|---|---|
+| `FlagKindString` (also the empty kind) | `string` |
+| `FlagKindBool` | `bool` |
+| `FlagKindList` | `[]string`, in occurrence order |
+| `FlagKindInt` | decimal `int64` |
+| `FlagKindUint` | decimal `uint64` |
+| `FlagKindFloat` | finite `float64` |
+| `FlagKindDuration` | `time.Duration`, for example `1m30s` |
 
 ```go
-cli.Flag{Long: "worktrees", Short: "w", Kind: cli.FlagKindBool}
+cli.Flag{Long: "execute", Short: "e", Kind: cli.FlagKindBool}
+cli.Flag{Long: "confirm", Kind: cli.FlagKindString}
+cli.Flag{Long: "count", Kind: cli.FlagKindInt, Default: "10"}
+cli.Flag{Long: "label", Short: "l", Kind: cli.FlagKindList}
 ```
 
-A bare boolean switch is always `true` and never consumes the next argument.
-Both `clone --worktrees topic workspace` and `--worktrees clone topic workspace`
-keep the command and positional arguments intact. Use `--worktrees=false` or
-`-w=false` for an explicit value. Absent boolean flags default to `false` unless
-`Default` specifies a different boolean value. Repeated switches use the last value.
-Invalid explicit values and defaults produce an error during blueprint creation.
+`--execute` means true and does not consume the next argument. Use
+`--execute=false` or `-e=false` for false. Absent switches default to false.
+String flags require values: bare `--confirm` is an error, while `--confirm=true`
+is the literal string `"true"`. Empty strings are valid with `--confirm=`.
+Signed numbers and durations support separate negative values, such as
+`--count -12`. Integers use base ten, including values with leading zeroes.
+Overflow and invalid defaults are errors, even when an explicit value overrides
+the default. A nonempty `Flag.Default` supplies an absent value; a list default
+supplies one element. Other absent values remain zero when bound.
 
-`Cli.Run` uses command, group, and global flag definitions when parsing. Aliases
-can have different kinds in different commands. String and list flags retain
-value-taking behavior. `--` ends flag parsing, and grouped short switches remain
-supported.
+## Bind flags separately from application configuration
 
-For parsing without running an application, use `NewInputWithRouter(args, router,
-globalFlags...)`, then `NewBlueprint(router, input, globalFlags...)`. For a flat
-set of flag definitions, use `NewInputWithArgs(args, flags...)`. Calls without flag
-definitions preserve the existing string parsing behavior; built-in help switches
-are always boolean.
+```go
+type Flags struct {
+    BusinessUnitID uint64 `cfg:"business_unit_id" validate:"required"`
+    Execute        bool   `cfg:"execute"`
+    Confirm        string `cfg:"confirm" validate:"required_if=Execute true"`
+}
 
-## Positional argument validation
+flags, err := cli.UnmarshalFlags[Flags](ctx)
+```
 
-Set `Cmd.ValidateArgs` to check the selected command's positional arguments.
-`NewBlueprint` calls it after flag parsing and returns its error if validation
-fails. `Cli.Run` reports the error on stderr without starting the application.
-Help requests skip validation. `Cmd.Arguments` only controls help text.
+Pass the module factory or handler context, **not** `cfg.Config`.
+`UnmarshalFlags` binds already parsed values and declared `Flag.Default` values.
+Hyphens in flag names become underscores for `cfg` field tags. Struct-tag
+validation runs after binding, including cross-field rules such as `required_if`.
+Struct `default` tags do not supply flag values.
+
+Environment variables and configuration files cannot supply or override these
+values. `UnmarshalFlags` returns an error outside a CLI context. There is no
+`UnmarshalExplicitFlags` helper. Application settings remain available through
+the factory's separate `cfg.Config` argument. `Flag.CfgKey` can also copy a flag
+value into regular application configuration; this does not change flag binding.
+Do not use regular configuration to authorize destructive CLI actions.
+
+`Cli` registers `--config/-c` as a repeatable global list flag. Each path loads a
+YAML configuration file in occurrence order using the already parsed values.
+Do not add `application.WithConfigFileFlag` or `WithConfigFlags` to parse argv
+again. Files affect application configuration, not `UnmarshalFlags`.
+
+## Parsing and help
+
+For parsing without application startup, use
+`NewInputWithRouter(args, router, globalFlags...)`, then
+`NewBlueprint(router, input, globalFlags...)`. For flat definitions, use
+`NewInputWithArgs(args, flags...)`. Calls without definitions accept only built-in
+help switches. Framework config registration belongs to `Cli`.
+
+Set `Cmd.ValidateArgs` to check positional arguments. `NewBlueprint` returns its
+error. `Cmd.Arguments` controls help text only. Help requests skip positional
+validation and do not require application startup.
