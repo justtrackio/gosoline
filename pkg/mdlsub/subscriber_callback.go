@@ -42,6 +42,7 @@ type SubscriberCallback struct {
 	metric           metric.Writer
 	core             SubscriberCore
 	sourceModel      SubscriberModel
+	kafkaModels      map[string]bool
 	persistGraceTime time.Duration
 }
 
@@ -50,6 +51,10 @@ func NewSubscriberCallbackFactory(
 	sourceModel SubscriberModel,
 	persistGraceTime time.Duration,
 ) stream.UntypedConsumerCallbackFactory {
+	return newSubscriberCallbackFactory(core, sourceModel, persistGraceTime, nil)
+}
+
+func newSubscriberCallbackFactory(core SubscriberCore, sourceModel SubscriberModel, persistGraceTime time.Duration, kafkaModels map[string]bool) stream.UntypedConsumerCallbackFactory {
 	return func(ctx context.Context, config cfg.Config, logger log.Logger) (stream.UntypedConsumerCallback, error) {
 		defaultMetrics := getSubscriberCallbackDefaultMetrics(core.GetModelIds())
 		metricWriter := metric.NewWriter(metricNamespace, defaultMetrics...)
@@ -59,6 +64,7 @@ func NewSubscriberCallbackFactory(
 			metric:           metricWriter,
 			core:             core,
 			sourceModel:      sourceModel,
+			kafkaModels:      kafkaModels,
 			persistGraceTime: persistGraceTime,
 		}
 
@@ -85,6 +91,17 @@ func NewSubscriberCallbackWithInterfaces(
 }
 
 func (s *SubscriberCallback) GetModel(attributes map[string]string) (any, error) {
+	// A shared topic also carries models with unrelated header formats.
+	if s.kafkaModels != nil {
+		id := attributes["modelId"]
+		if id == "" {
+			return nil, fmt.Errorf("missing or empty modelId on shared Kafka input")
+		}
+		if !s.kafkaModels[id] {
+			return nil, NewUnknownModelError(id)
+		}
+	}
+
 	spec, err := getModelSpecification(attributes)
 	if err != nil {
 		return nil, fmt.Errorf("can not read model specifications from the message attributes: %w", err)

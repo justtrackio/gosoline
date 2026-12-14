@@ -203,19 +203,20 @@ func kafkaSubscriberInputConfigPostProcessor(config cfg.GosoConf, name string, s
 		return nil, fmt.Errorf("can not get input key for subscriber %s: %w", name, err)
 	}
 
-	topicId := sourceModel.Name
-	if sourceModel.Shared {
-		topicId = sharedName
-	}
-
 	if inputSettings, err = cfg.GetDefaults[stream.KafkaInputConfiguration](config); err != nil {
 		return cfg.WithConfigSetting(inputKey, nil, cfg.SkipExisting), nil
 	}
 
 	inputSettings.Tags = sourceModel.Tags
 	inputSettings.Application = sourceModel.Application
-	inputSettings.GroupId = topicId
-	inputSettings.TopicId = topicId
+	inputSettings.GroupId = sourceModel.Name
+	inputSettings.TopicId = sourceModel.Name
+	if sourceModel.Shared {
+		inputSettings.GroupId = sharedName
+		if inputSettings.TopicId, err = sharedKafkaTopicId(config, sourceModel.Tags["group"]); err != nil {
+			return nil, err
+		}
+	}
 
 	return cfg.WithConfigSetting(inputKey, &inputSettings, cfg.SkipExisting), nil
 }
