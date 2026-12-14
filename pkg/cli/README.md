@@ -69,6 +69,24 @@ again. Files affect application configuration, not `UnmarshalFlags`.
 
 ## Parsing and help
 
+Use `Execute` to run a CLI without terminating the process:
+
+```go
+err := root.Execute(ctx, []string{"run", "--execute=false"})
+```
+
+Arguments exclude the program name. Parsing and startup errors are returned,
+not printed. Help and version output still go to stdout. The caller's context
+is passed to module factories and handlers. A canceled context returns an error.
+CLI options apply once; sequential calls use fresh parsed flags and application
+containers. Do not execute the same `Cli` concurrently.
+
+`Execute` owns the kernel exit handler and returns an error for a nonzero kernel
+exit code. Runtime errors contain the exit code; the kernel logs the underlying
+module error. Existing kernel shutdown timeouts and signal handling still apply.
+`Run()` wraps `Execute(context.Background(), os.Args[1:])`, reports errors, and
+exits on failure. It also shows help for unknown commands or an empty application.
+
 For parsing without application startup, use
 `NewInputWithRouter(args, router, globalFlags...)`, then
 `NewBlueprint(router, input, globalFlags...)`. For flat definitions, use

@@ -189,7 +189,7 @@ func writeExample(w io.Writer, index int, example CmdExample, lineLength int) er
 }
 
 func writeIndentedLines(w io.Writer, indent string, text string) error {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if err := fprintf(w, "%s%s\n", indent, line); err != nil {
 			return err
 		}
@@ -199,7 +199,7 @@ func writeIndentedLines(w io.Writer, indent string, text string) error {
 }
 
 func writeWrappedLines(w io.Writer, indent string, text string, lineLength int) error {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		wrapped := wrapLine(line, indent, lineLength)
 
 		for _, wrappedLine := range wrapped {
