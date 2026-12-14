@@ -1,6 +1,6 @@
 package yaml
 
-import "gopkg.in/yaml.v3"
+import "go.yaml.in/yaml/v3"
 
 func Marshal(v any) ([]byte, error) {
 	return yaml.Marshal(v)
