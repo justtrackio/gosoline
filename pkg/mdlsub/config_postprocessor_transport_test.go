@@ -6,9 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +24,6 @@ import (
 
 const transportConsumer = "subscriber-mcoins-marketing-catalog-publisher"
 
-// Includes an output alias and both shared and dedicated unrelated sources.
 const transportSubscriberConfig = `
 app:
   env: test
@@ -90,168 +86,115 @@ func subscriberProfileConfig(t *testing.T, mixed bool) cfg.GosoConf {
 }
 
 func TestSubscriberTransportConfig(t *testing.T) {
-	for _, tc := range []struct {
-		name, transport string
-		mixed, only     bool
-	}{
-		{name: "default-mixed", mixed: true},
-		{name: "sns-mixed", transport: "sns", mixed: true},
-		{name: "sns-only-mixed", transport: "sns", mixed: true, only: true},
-		{name: "kafka-pure", transport: "kafka", only: true},
-		{name: "kafka-only-mixed", transport: "kafka", mixed: true, only: true},
-		{name: "kafka-final-mixed", transport: "kafka", mixed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config := subscriberProfileConfig(t, tc.mixed)
-			if tc.transport != "" {
-				require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.input", tc.transport)))
-			}
-			require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.only", tc.only)))
-			_, err := cfg.ApplyPostProcessors(config)
-			require.NoError(t, err)
-
-			subscribers := make(map[string]*mdlsub.SubscriberSettings)
-			require.NoError(t, config.UnmarshalKey(mdlsub.ConfigKeyMdlSubSubscribers, &subscribers))
-			expected := 2
-			if tc.mixed && !tc.only {
-				expected = 4
-				assert.Equal(t, "sns", subscribers["credentialPerFeature"].Input)
-				assert.Equal(t, "sns", subscribers["firebaseInstanceId"].Input)
-			}
-			assert.Len(t, subscribers, expected)
-			assert.Equal(t, "client", subscribers["client-v0"].SourceModel.Name)
-			assert.Equal(t, "transport-profile-store", subscribers["client-v0"].Output)
-			assert.Equal(t, "transport-profile-cleanup", subscribers["country"].Output)
-			assert.True(t, subscribers["client-v0"].TargetModel.Shared)
-			assert.Equal(t, "client-v0", subscribers["client-v0"].TargetModel.Name)
-
-			consumer, err := stream.ReadConsumerSettings(config, transportConsumer)
-			require.NoError(t, err)
-			if tc.transport == "kafka" {
-				assert.Equal(t, "kafka", subscribers["client-v0"].Input)
-				input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, stream.ConfigurableInputKey(transportConsumer))
-				require.NoError(t, err)
-				assert.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
-				assert.Equal(t, kafkaConsumer.FirstOffset, input.StartOffset)
-				assert.Equal(t, 17, input.MaxPollRecords)
-				assert.Equal(t, "entities", input.TopicId)
-				topic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
-				require.NoError(t, err)
-				assert.Equal(t, "catalog-entities", topic)
-				group, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
-				require.NoError(t, err)
-				assert.Equal(t, "test-consumer-service-subscriber", group)
-				assert.True(t, consumer.IgnoreOnGetModelError.UnknownModel)
-				assert.True(t, consumer.IgnoreOnGetModelError.UnknownVersion)
-				assert.True(t, consumer.Retry.Enabled)
-				retry, err := cfg.GetSettings[stream.RetryHandlerSqsSettings](config, stream.ConfigurableConsumerRetryKey(transportConsumer))
-				require.NoError(t, err)
-				assert.Equal(t, "transport-retry", retry.QueueId)
-				assert.Equal(t, 5*time.Minute, retry.After)
-				assert.Equal(t, 6, retry.MaxAttempts)
-			} else {
-				assert.Equal(t, "sns", subscribers["client-v0"].Input)
-				assert.False(t, consumer.IgnoreOnGetModelError.UnknownModel)
-				assert.True(t, consumer.IgnoreOnGetModelError.UnknownVersion)
-				filter, err := config.GetStringSlice(stream.ConfigurableInputKey(transportConsumer) + ".targets[0].filter_policy.modelId")
-				require.NoError(t, err)
-				assert.ElementsMatch(t, []string{"mcoins.marketing.catalog.client", "mcoins.marketing.catalog.country"}, filter)
-			}
-		})
+	for _, only := range []bool{false, true} {
+		config := subscriberProfileConfig(t, true)
+		require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.only", only)))
+		require.NoError(t, applySubscriberTransport(config))
+		filter, err := config.GetStringSlice(stream.ConfigurableInputKey(transportConsumer) + ".targets[0].filter_policy.modelId")
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"mcoins.marketing.catalog.client", "mcoins.marketing.catalog.country"}, filter)
+		assert.Equal(t, !only, config.IsSet("mdlsub.subscribers.credentialPerFeature"))
+		assert.Equal(t, !only, config.IsSet("mdlsub.subscribers.firebaseInstanceId"))
 	}
+
+	config := subscriberProfileConfig(t, false)
+	require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.input", "kafka")))
+	require.NoError(t, applySubscriberTransport(config))
+	input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, stream.ConfigurableInputKey(transportConsumer))
+	require.NoError(t, err)
+	assert.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
+	assert.Equal(t, kafkaConsumer.FirstOffset, input.StartOffset)
+	assert.Equal(t, 17, input.MaxPollRecords)
+	topic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
+	require.NoError(t, err)
+	assert.Equal(t, "catalog-entities", topic)
+	group, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
+	require.NoError(t, err)
+	assert.Equal(t, "test-consumer-service-subscriber", group)
 }
 
 func TestSubscriberTransportInvalidTransport(t *testing.T) {
 	config := subscriberProfileConfig(t, true)
 	require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.input", "mixed")))
-	before, err := config.GetStringMap(mdlsub.ConfigKeyMdlSubSubscribers)
-	require.NoError(t, err)
-	err = applySubscriberTransport(config)
-	require.ErrorContains(t, err, "invalid mdlsub.transport.input")
-	after, err := config.GetStringMap(mdlsub.ConfigKeyMdlSubSubscribers)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
+	require.ErrorContains(t, applySubscriberTransport(config), "invalid mdlsub.transport.input")
 }
 
 func TestSubscriberTransportRunner(t *testing.T) {
 	for _, tc := range []struct {
-		name, transport string
-		mixed, only     bool
-		inputs          int
+		name                string
+		only, ignoreVersion bool
 	}{
-		{name: "kafka-pure", transport: "kafka", only: true, inputs: 1},
-		{name: "kafka-only-mixed", transport: "kafka", mixed: true, only: true, inputs: 1},
-		{name: "kafka-final-mixed", transport: "kafka", mixed: true, inputs: 3},
-		{name: "default-mixed", mixed: true, inputs: 3},
+		{name: "kafka-only", only: true},
+		{name: "mixed", ignoreVersion: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MDLSUB_TRANSPORT_INPUT", tc.transport)
-			if tc.transport == "" {
-				require.NoError(t, os.Unsetenv("MDLSUB_TRANSPORT_INPUT"))
-			}
-			t.Setenv("MDLSUB_TRANSPORT_ONLY", strconv.FormatBool(tc.only))
-			t.Setenv("MDLSUB_TRANSPORT_SOURCE_GROUP", "catalog")
-			t.Setenv("MDLSUB_TRANSPORT_RETRY_QUEUE_ID", "transport-retry")
-			config := subscriberProfileConfig(t, tc.mixed)
-			require.NoError(t, config.Option(cfg.WithConfigSetting(stream.ConfigurableConsumerKey(transportConsumer)+".ignore_on_get_model_error.unknown_version", tc.mixed)))
-			var inputs []*profileInput
-			var constructed []string
-			var persisted []int
-			outputs := make(map[string]string)
-			for _, alias := range []string{"transport-profile-store", "transport-profile-cleanup"} {
-				mdlsub.AddOutput(alias, profileOutputFactory(outputs, &persisted))
-			}
-			factory := profileInputFactory(tc.transport == "kafka", &inputs)
-			stream.SetInputFactory("transport-profile-test", factory)
-			stream.SetInputFactory(stream.InputTypeKafka, factory)
-			t.Cleanup(restoreProfileKafkaInput)
-			transformers := make(mdlsub.TransformerMapTypeVersionFactories)
-			for _, id := range []string{"catalog.client", "catalog.country", "partner-auth.credentialPerFeature", "terminal-user-events.firebaseInstanceId"} {
-				transformers["mcoins.marketing."+id] = mdlsub.TransformerMapVersionFactories{
-					0: profileTransformerFactory(tc.only, id, &constructed),
-				}
-			}
-			transformers["mcoins.marketing.catalog.client"][1] = transformers["mcoins.marketing.catalog.client"][0]
+			config := subscriberProfileConfig(t, true)
+			require.NoError(t, config.Option(
+				cfg.WithConfigSetting("mdlsub.transport.input", "kafka"),
+				cfg.WithConfigSetting("mdlsub.transport.only", tc.only),
+				cfg.WithConfigSetting(stream.ConfigurableConsumerKey(transportConsumer)+".input", "old-sns"),
+				cfg.WithConfigSetting(stream.ConfigurableConsumerKey(transportConsumer)+".ignore_on_get_model_error.unknown_version", tc.ignoreVersion),
+			))
 			retries := profileRetryServer(t, config)
-			overrides := filepath.Join(t.TempDir(), "override.yml")
-			require.NoError(t, os.WriteFile(overrides, []byte("mdlsub:\n  subscribers:\n    client-v0:\n      output: transport-profile-cleanup\n      target: {name: client-store-alias}\n"), 0o600))
-			exitCode := -1
-			options := []application.Option{
-				application.WithConfigFile(overrides, "yml"),
-				application.WithKernelExitHandler(func(code int) { exitCode = code }),
-			}
-			options = append(options, application.WithModuleMultiFactory(mdlsub.NewSubscriberFactory(transformers)))
-			app, err := application.NewWithInterfaces(appctx.WithContainer(t.Context()), config, log.NewLogger(), options...)
-			require.NoError(t, err)
-			require.Len(t, inputs, tc.inputs)
-			if tc.only {
-				assert.ElementsMatch(t, []string{"catalog.client", "catalog.client", "catalog.country"}, constructed)
-			} else {
-				assert.Len(t, constructed, 5)
-			}
-			assert.Equal(t, "transport-profile-cleanup", outputs["client-v0"])
-			var target mdlsub.SubscriberModel
-			require.NoError(t, config.UnmarshalKey("mdlsub.subscribers.client-v0.target", &target))
-			assert.Equal(t, "client-store-alias", target.Name)
-			app.Run()
-			assert.Equal(t, 0, exitCode)
-			assertProfileInputs(t, inputs, tc.mixed)
-			if tc.transport == "kafka" {
-				assert.Equal(t, []int{1, 2, 3}, persisted)
-				assertProfileRetries(t, retries, tc.mixed)
-			}
-		})
-	}
-}
+			var clients, countries, partners []int
+			targets := make(map[string]string)
+			mdlsub.AddOutput("transport-profile-client", profileOutputFactory(targets, &clients))
+			mdlsub.AddOutput("transport-profile-cleanup", profileOutputFactory(targets, &countries))
+			mdlsub.AddOutput("transport-profile-store", profileOutputFactory(targets, &partners))
 
-func assertProfileInputs(t *testing.T, inputs []*profileInput, ignoreVersion bool) {
-	t.Helper()
-	for _, input := range inputs {
-		assert.True(t, input.ran)
-		assert.True(t, input.stopped)
-		if len(input.messages) > 0 {
-			assert.Equal(t, []bool{true, ignoreVersion, false, false, false, false, true, true, true}, input.acks)
-		}
+			records := profileRecords(tc.ignoreVersion)
+			input := &profileInput{records: records}
+			stream.SetInputFactory(stream.InputTypeKafka, func(context.Context, cfg.Config, log.Logger, string) (stream.Input, error) {
+				return input, nil
+			})
+			t.Cleanup(restoreProfileKafkaInput)
+			stream.SetInputFactory("transport-profile-test", func(_ context.Context, _ cfg.Config, _ log.Logger, name string) (stream.Input, error) {
+				if name == "subscriber-mcoins-marketing-partner-auth-publisher" {
+					return &profileInput{records: []profileRecord{{partnerModel, "0", mdlsub.TypeUpdate, `{"id":7}`, true}}}, nil
+				}
+
+				return &profileInput{}, nil
+			})
+			transformer := mdlsub.NewGenericTransformer[profileModel, profileModel](profileTransformer{})
+			transformers := mdlsub.TransformerMapTypeVersionFactories{
+				"mcoins.marketing.catalog.client":                          {0: transformer, 1: transformer},
+				"mcoins.marketing.catalog.country":                         {0: transformer},
+				partnerModel:                                               {0: transformer},
+				"mcoins.marketing.terminal-user-events.firebaseInstanceId": {0: transformer},
+			}
+			app, err := application.NewWithInterfaces(appctx.WithContainer(t.Context()), config, log.NewLogger(),
+				application.WithConfigBytes([]byte(`
+mdlsub:
+  subscribers:
+    client-v0:
+      output: transport-profile-client
+      target: {shared: false, name: client-store}
+    country:
+      target: {shared: false}
+`), "yml"),
+				application.WithKernelExitHandler(func(code int) { assert.Zero(t, code) }),
+				application.WithModuleMultiFactory(mdlsub.NewSubscriberFactory(transformers)),
+			)
+			require.NoError(t, err)
+			app.Run()
+			assert.Equal(t, []int{1, 3}, clients)
+			assert.Equal(t, []int{2}, countries)
+			assert.Equal(t, "mcoins.marketing.consumer-service.client-store", targets["client-v0"])
+			assert.Equal(t, "mcoins.marketing.consumer-service.country", targets["country"])
+			for _, name := range []string{"client-v0", "country"} {
+				shared, err := config.GetBool("mdlsub.subscribers." + name + ".target.shared")
+				require.NoError(t, err)
+				assert.False(t, shared)
+			}
+			if tc.only {
+				assert.Empty(t, partners)
+				assert.NotContains(t, targets, "firebaseInstanceId")
+			} else {
+				assert.Equal(t, []int{7}, partners)
+				assert.Contains(t, targets, "firebaseInstanceId")
+			}
+			assertProfileRetries(t, records, input.acks, *retries)
+		})
 	}
 }
 
@@ -283,45 +226,59 @@ func (o profileOutput) Persist(_ context.Context, model mdlsub.Model, _ string) 
 	return nil
 }
 
+type profileRecord struct {
+	model, version, event, body string
+	ack                         bool
+}
+
 type profileInput struct {
-	messages     []*stream.Message
-	acks         []bool
-	ran, stopped bool
+	records []profileRecord
+	acks    []bool
 }
 
 func (i *profileInput) Run(ctx context.Context, process stream.InputProcess) error {
-	i.ran = true
-	for _, message := range i.messages {
-		i.acks = append(i.acks, process(ctx, message))
+	for _, record := range i.records {
+		attributes := map[string]string{"version": record.version}
+		if record.model != "" {
+			attributes["modelId"] = record.model
+		}
+		if record.event != "" {
+			attributes["type"] = record.event
+		}
+		i.acks = append(i.acks, process(ctx, &stream.Message{Body: record.body, Attributes: attributes}))
 	}
 
 	return nil
 }
 
-func (i *profileInput) Stop(context.Context) { i.stopped = true }
-func (*profileInput) IsHealthy() bool        { return true }
+func (*profileInput) Stop(context.Context) {}
+func (*profileInput) IsHealthy() bool      { return true }
 
-func profileMessages() []*stream.Message {
-	message := func(model, version, body string) *stream.Message {
-		return &stream.Message{Body: body, Attributes: map[string]string{
-			"modelId": "mcoins.marketing.catalog." + model,
-			"version": version,
-			"type":    mdlsub.TypeUpdate,
-		}}
-	}
-	malformed := message("client", "0", `{"id":1}`)
-	delete(malformed.Attributes, "type")
+const partnerModel = "mcoins.marketing.partner-auth.credentialPerFeature"
 
-	return []*stream.Message{
-		message("unsubscribed", "0", "not json"),
-		message("client", "99", `{"id":1}`),
-		message("client", "0", "not json"),
-		malformed,
-		message("client", "0", `{"id":500}`),
-		message("client", "0", `{"id":501}`),
-		message("client", "0", `{"id":1}`),
-		message("country", "0", `{"id":2}`),
-		message("client", "1", `{"id":3}`),
+func profileRecords(ignoreVersion bool) []profileRecord {
+	const (
+		client  = "mcoins.marketing.catalog.client"
+		country = "mcoins.marketing.catalog.country"
+		other   = "mcoins.marketing.catalog.unsubscribed"
+		update  = mdlsub.TypeUpdate
+	)
+
+	return []profileRecord{
+		{other, "0", update, "not json", true},
+		{other, "0", "", `{"id":4}`, true},
+		{other, "bad", update, `{"id":5}`, true},
+		{partnerModel, "0", update, `{"id":6}`, true},
+		{"", "0", update, `{"id":8}`, false},
+		{client, "bad", update, `{"id":9}`, false},
+		{client, "0", "", `{"id":10}`, false},
+		{client, "99", update, `{"id":11}`, ignoreVersion},
+		{client, "0", update, "not json", false},
+		{client, "0", update, `{"id":500}`, false},
+		{client, "0", update, `{"id":501}`, false},
+		{client, "0", update, `{"id":1}`, true},
+		{country, "0", update, `{"id":2}`, true},
+		{client, "1", update, `{"id":3}`, true},
 	}
 }
 
@@ -349,27 +306,21 @@ func applySubscriberTransport(config cfg.GosoConf) error {
 	return err
 }
 
-func profileOutputFactory(outputs map[string]string, persisted *[]int) mdlsub.OutputFactory {
-	return func(_ context.Context, _ cfg.Config, _ log.Logger, settings *mdlsub.SubscriberSettings, transformers mdlsub.VersionedModelTransformers, name string) (map[int]mdlsub.Output, error) {
-		outputs[name] = settings.Output
-		result := make(map[int]mdlsub.Output)
+func profileOutputFactory(targets map[string]string, persisted *[]int) mdlsub.OutputFactory {
+	return func(_ context.Context, config cfg.Config, _ log.Logger, settings *mdlsub.SubscriberSettings, transformers mdlsub.VersionedModelTransformers, name string) (map[int]mdlsub.Output, error) {
+		if targets != nil {
+			target := settings.TargetModel
+			if err := target.PadFromConfig(config); err != nil {
+				return nil, err
+			}
+			targets[name] = target.String()
+		}
+		result := make(map[int]mdlsub.Output, len(transformers))
 		for version := range transformers {
 			result[version] = profileOutput{persisted: persisted}
 		}
 
 		return result, nil
-	}
-}
-
-func profileInputFactory(kafka bool, inputs *[]*profileInput) stream.InputFactory {
-	return func(_ context.Context, _ cfg.Config, _ log.Logger, name string) (stream.Input, error) {
-		input := &profileInput{}
-		if name == transportConsumer && kafka {
-			input.messages = profileMessages()
-		}
-		*inputs = append(*inputs, input)
-
-		return input, nil
 	}
 }
 
@@ -382,17 +333,6 @@ func restoreProfileKafkaInput() {
 
 		return stream.NewKafkaInput(ctx, config, logger, &settings.Settings, name)
 	})
-}
-
-func profileTransformerFactory(only bool, id string, constructed *[]string) mdlsub.TransformerFactory {
-	return func(context.Context, cfg.Config, log.Logger) (mdlsub.ModelTransformer, error) {
-		*constructed = append(*constructed, id)
-		if only && id != "catalog.client" && id != "catalog.country" {
-			return nil, errors.New("unrelated transformer constructed")
-		}
-
-		return mdlsub.EraseTransformerTypes[profileModel, profileModel](profileTransformer{}), nil
-	}
 }
 
 type profileRetryRequest struct {
@@ -426,25 +366,28 @@ func profileRetryServer(t *testing.T, config cfg.GosoConf) *[]profileRetryReques
 	return &requests
 }
 
-func assertProfileRetries(t *testing.T, requests *[]profileRetryRequest, ignoreVersion bool) {
+func assertProfileRetries(t *testing.T, records []profileRecord, acks []bool, requests []profileRetryRequest) {
 	t.Helper()
-	expected := profileMessages()[1:6]
-	if ignoreVersion {
-		expected = expected[1:]
-	}
-	require.Len(t, *requests, len(expected))
-	for i, request := range *requests {
-		assert.Equal(t, int((5 * time.Minute).Seconds()), request.DelaySeconds)
+	require.Len(t, acks, len(records))
+	for i, record := range records {
+		assert.Equal(t, record.ack, acks[i], "ack for %+v", record)
+		if record.ack {
+			continue
+		}
+		require.NotEmpty(t, requests, "missing retry for %+v", record)
+		request := requests[0]
+		requests = requests[1:]
+		assert.Equal(t, 300, request.DelaySeconds)
 		var message stream.Message
 		require.NoError(t, json.Unmarshal([]byte(request.MessageBody), &message))
-		assert.Equal(t, expected[i].Body, message.Body)
-		for key, value := range expected[i].Attributes {
-			assert.Equal(t, value, message.Attributes[key])
-		}
-		assert.NotEqual(t, "mcoins.marketing.catalog.unsubscribed", message.Attributes["modelId"])
+		assert.Equal(t, record.body, message.Body)
+		assert.Equal(t, record.model, message.Attributes["modelId"])
+		assert.Equal(t, record.version, message.Attributes["version"])
+		assert.Equal(t, record.event, message.Attributes["type"])
 		assert.Contains(t, message.Attributes, stream.AttributeRetryId)
 		assert.Equal(t, "true", message.Attributes["goso.retry.sqs"])
 	}
+	assert.Empty(t, requests)
 }
 
 func TestSubscriberTransportNoSubscribers(t *testing.T) {

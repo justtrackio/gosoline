@@ -20,7 +20,6 @@ func SubscriberFactory(ctx context.Context, config cfg.Config, logger log.Logger
 	var err error
 	var core SubscriberCore
 	var settings *Settings
-	var subscriberFQN string
 
 	if settings, err = unmarshalSettings(config); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal subscriber settings: %w", err)
@@ -30,45 +29,56 @@ func SubscriberFactory(ctx context.Context, config cfg.Config, logger log.Logger
 		return nil, fmt.Errorf("failed to create subscriber core: %w", err)
 	}
 
-	modules := make(map[string]kernel.ModuleFactory)
-	inputs := make(map[string]string)
-
-	for name, subscriberSettings := range settings.Subscribers {
-		if subscriberFQN, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
+	inputs := make(map[string]*SubscriberSettings)
+	// Explicit shared Kafka inputs may compete for partitions of the same
+	// topic. Keep their common routing, but never dispatch to an SNS model.
+	var kafkaModels map[string]bool
+	for name, subscriber := range settings.Subscribers {
+		fqn, err := GetSubscriberFQN(config, name, subscriber.SourceModel)
+		if err != nil {
 			return nil, fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
 		}
 
-		isNew, err := registerSubscriberInput(inputs, subscriberFQN, subscriberSettings)
-		if err != nil {
+		input, exists := inputs[fqn]
+		if !exists {
+			inputs[fqn] = subscriber
+		} else if err := checkSharedInput(fqn, input, subscriber); err != nil {
 			return nil, err
 		}
-		if !isNew {
-			continue
+		if subscriber.SourceModel.Shared && subscriber.Input == stream.InputTypeKafka {
+			if kafkaModels == nil {
+				kafkaModels = make(map[string]bool)
+			}
+			kafkaModels[subscriber.SourceModel.String()] = true
 		}
+	}
 
-		callbackFactory := NewSubscriberCallbackFactory(core, subscriberSettings.SourceModel, subscriberSettings.PersistGraceTime)
-		modules[subscriberFQN] = stream.NewUntypedConsumer(subscriberFQN, callbackFactory)
+	modules := make(map[string]kernel.ModuleFactory, len(inputs))
+	for fqn, input := range inputs {
+		var models map[string]bool
+		if input.SourceModel.Shared && input.Input == stream.InputTypeKafka {
+			models = kafkaModels
+		}
+		callbackFactory := newSubscriberCallbackFactory(core, input.SourceModel, input.PersistGraceTime, models)
+		modules[fqn] = stream.NewUntypedConsumer(fqn, callbackFactory)
 	}
 
 	return modules, nil
 }
 
-func registerSubscriberInput(inputs map[string]string, subscriberFQN string, settings *SubscriberSettings) (bool, error) {
-	existingInput, exists := inputs[subscriberFQN]
-	if !exists {
-		inputs[subscriberFQN] = settings.Input
-
-		return true, nil
-	}
-	if existingInput != settings.Input {
-		return false, fmt.Errorf("conflicting input transports for subscriber %q: %q and %q", subscriberFQN, existingInput, settings.Input)
+func checkSharedInput(fqn string, first, next *SubscriberSettings) error {
+	if first.Input != next.Input {
+		return fmt.Errorf("conflicting input transports for subscriber %q: %q and %q", fqn, first.Input, next.Input)
 	}
 
-	// Kafka shares the source stream, independently of each model's output identity.
-	if settings.SourceModel.Shared && (settings.Input == stream.InputTypeKafka || settings.TargetModel.Shared) {
-		return false, nil
+	// Kafka shares the source stream independently of each model's output identity.
+	if !first.SourceModel.Shared || !next.SourceModel.Shared ||
+		(first.Input != stream.InputTypeKafka && (!first.TargetModel.Shared || !next.TargetModel.Shared)) {
+		return fmt.Errorf("duplicate subscriber name %q for source model %q", fqn, next.SourceModel)
+	}
+	if first.Input == stream.InputTypeKafka && first.PersistGraceTime != next.PersistGraceTime {
+		return fmt.Errorf("conflicting persist_grace_time for subscriber %q: %s and %s", fqn, first.PersistGraceTime, next.PersistGraceTime)
 	}
 
-	// Reusing a consumer for distinct inputs would subscribe to only part of the data.
-	return false, fmt.Errorf("duplicate subscriber name %q for source model %q", subscriberFQN, settings.SourceModel)
+	return nil
 }

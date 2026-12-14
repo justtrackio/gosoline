@@ -45,10 +45,9 @@ func configureSubscriberTransport(config cfg.GosoConf, settings subscriberTransp
 	if err != nil {
 		return false, err
 	}
-	retained := make(map[string]any, len(subscribers))
-	var options []cfg.Option
-	consumers := make(map[string]map[string]any)
-	for name, subscriber := range subscribers {
+	required := make(map[string]any)
+	var consumer string
+	for name := range subscribers {
 		source, err := UnmarshalSubscriberSourceModel(config, name)
 		if err != nil {
 			return false, err
@@ -58,82 +57,114 @@ func configureSubscriberTransport(config cfg.GosoConf, settings subscriberTransp
 		}
 		selected := source.Tags["group"] == settings.SourceGroup
 		if settings.Only && !selected {
-			continue
+			delete(subscribers, name)
 		}
-		retained[name] = subscriber
 		if !selected || settings.Input != stream.InputTypeKafka {
 			continue
 		}
-
-		inputOptions, err := subscriberKafkaTransportOptions(config, name, source, settings.RetryQueueID, consumers)
+		consumer, err = sharedKafkaConsumer(config, name, source, consumer)
 		if err != nil {
 			return false, err
 		}
-		options = append(options, inputOptions...)
+		required[GetSubscriberConfigKey(name)+".input"] = stream.InputTypeKafka
 	}
-	for key, overrides := range consumers {
-		for field, value := range overrides {
-			options = append(options, cfg.WithConfigSetting(key+"."+field, value))
+	if settings.Only {
+		// Replace rather than recursively merge so excluded sources stay excluded.
+		if err := config.Option(cfg.WithConfigSetting(ConfigKeyMdlSubSubscribers, subscriberConfigReplacement(subscribers))); err != nil {
+			return false, err
 		}
 	}
+	if consumer == "" {
+		return true, nil
+	}
 
-	// Msier goes through cfg's value setter, rather than its recursive map merge.
-	options = append([]cfg.Option{
-		cfg.WithConfigSetting(ConfigKeyMdlSubSubscribers, subscriberConfigReplacement(retained)),
-	}, options...)
+	if err := configureSharedKafkaInput(config, consumer, settings, required); err != nil {
+		return false, err
+	}
 
-	return true, config.Option(options...)
+	return true, applyTransportPolicy(config, required)
 }
 
-func subscriberKafkaTransportOptions(config cfg.Config, name string, source SubscriberModel, retryQueueID string, consumers map[string]map[string]any) ([]cfg.Option, error) {
-	previous, err := GetSubscriberFQN(config, name, source)
-	if err != nil {
-		return nil, err
+func sharedKafkaConsumer(config cfg.Config, name string, source SubscriberModel, previous string) (string, error) {
+	if !source.Shared {
+		return "", fmt.Errorf("kafka transport requires %s.source.shared=true; configure overrides on the shared consumer", GetSubscriberConfigKey(name))
 	}
-	source.Shared = true
 	consumer, err := GetSubscriberFQN(config, name, source)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
+	// A profile has one Kafka subscription and one retry queue. Competing
+	// readers with different model sets could acknowledge each other's retries.
+	if previous != "" && previous != consumer {
+		return "", fmt.Errorf("mdlsub.transport requires one shared consumer, got %q and %q", previous, consumer)
+	}
+
+	return consumer, nil
+}
+
+func configureSharedKafkaInput(config cfg.GosoConf, consumer string, settings subscriberTransportSettings, required map[string]any) error {
 	inputKey := stream.ConfigurableInputKey(consumer)
 	consumerKey := stream.ConfigurableConsumerKey(consumer)
-	if previous != consumer {
-		if err := mergeSubscriberConsumerOverrides(config, previous, consumer, consumers); err != nil {
-			return nil, err
+	required[consumerKey+".input"] = consumer
+	required[consumerKey+".ignore_on_get_model_error.unknown_model"] = true
+
+	inputType, err := config.GetString(inputKey+".type", "")
+	if err != nil {
+		return err
+	}
+	// Fixture suites replace the generated input on their second pass. Do not
+	// create a real SQS reader or let an environment override impersonate a fixture.
+	if inputType == stream.InputTypeInMemory {
+		if err := applyTransportPolicy(config, map[string]any{inputKey + ".type": stream.InputTypeKafka}); err != nil {
+			return err
+		}
+		required[inputKey+".type"] = stream.InputTypeInMemory
+		required[consumerKey+".retry.enabled"] = false
+
+		return nil
+	}
+
+	topicID, err := sharedKafkaTopicId(config, settings.SourceGroup)
+	if err != nil {
+		return err
+	}
+	required[inputKey+".type"] = stream.InputTypeKafka
+	required[inputKey+".tags.group"] = settings.SourceGroup
+	required[inputKey+".topic_id"] = topicID
+	required[inputKey+".processing_mode"] = string(kafkaConsumer.ProcessingModeOrdered)
+	required[inputKey+".start_offset"] = string(kafkaConsumer.FirstOffset)
+	required[consumerKey+".retry.enabled"] = true
+	required[consumerKey+".retry.type"] = "sqs"
+	required[consumerKey+".retry.queue_id"] = settings.RetryQueueID
+
+	return config.Option(
+		cfg.WithConfigSetting(consumerKey+".retry.after", "5m", cfg.SkipExisting),
+		cfg.WithConfigSetting(consumerKey+".retry.max_attempts", 6, cfg.SkipExisting),
+	)
+}
+
+// Config reads reapply environment values, even after an explicit write.
+func applyTransportPolicy(config cfg.GosoConf, required map[string]any) error {
+	for key, want := range required {
+		if err := config.Option(cfg.WithConfigSetting(key, want)); err != nil {
+			return err
+		}
+		var got any
+		var err error
+		if _, ok := want.(bool); ok {
+			got, err = config.GetBool(key)
+		} else {
+			got, err = config.GetString(key)
+		}
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("environment override for %s conflicts with mdlsub.transport", key)
 		}
 	}
 
-	options := []cfg.Option{
-		cfg.WithConfigSetting(GetSubscriberConfigKey(name)+".input", stream.InputTypeKafka),
-		cfg.WithConfigSetting(GetSubscriberConfigKey(name)+".source.shared", true),
-		cfg.WithConfigSetting(consumerKey+".ignore_on_get_model_error.unknown_model", true),
-	}
-	inputType, err := config.GetString(inputKey+".type", "")
-	if err != nil {
-		return nil, err
-	}
-	// In-memory fixture inputs must not retain the profile's first-pass SQS retry.
-	if inputType == stream.InputTypeInMemory {
-		return append(options, cfg.WithConfigSetting(consumerKey+".retry.enabled", false)), nil
-	}
-
-	topicId, err := sharedKafkaTopicId(config, source.Tags["group"])
-	if err != nil {
-		return nil, err
-	}
-
-	return append(options,
-		cfg.WithConfigSetting(inputKey+".type", stream.InputTypeKafka),
-		cfg.WithConfigSetting(inputKey+".tags.group", source.Tags["group"]),
-		cfg.WithConfigSetting(inputKey+".topic_id", topicId),
-		cfg.WithConfigSetting(inputKey+".processing_mode", kafkaConsumer.ProcessingModeOrdered),
-		cfg.WithConfigSetting(inputKey+".start_offset", kafkaConsumer.FirstOffset),
-		cfg.WithConfigSetting(consumerKey+".retry.enabled", true),
-		cfg.WithConfigSetting(consumerKey+".retry.type", "sqs"),
-		cfg.WithConfigSetting(consumerKey+".retry.queue_id", retryQueueID),
-		cfg.WithConfigSetting(consumerKey+".retry.after", "5m", cfg.SkipExisting),
-		cfg.WithConfigSetting(consumerKey+".retry.max_attempts", 6, cfg.SkipExisting),
-	), nil
+	return nil
 }
 
 type subscriberConfigReplacement map[string]any
