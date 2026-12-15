@@ -13,16 +13,6 @@ func init() {
 	cfg.AddPostProcessor(8, "gosoline.mdlsub.publisher", PublisherConfigPostProcessor)
 }
 
-const sharedName = "publisher"
-
-func sharedKafkaTopicId(config cfg.Config, group string) (string, error) {
-	if group == "" {
-		return sharedName, nil
-	}
-
-	return config.GetString("mdlsub.shared_kafka_topics."+group, sharedName)
-}
-
 type publisherOutputTypeHandler func(config cfg.Config, publisherSettings *PublisherSettings, producerSettings *stream.ProducerSettings, clientName string) (stream.BaseOutputConfigurationAware, error)
 
 var publisherOutputTypeHandlers = map[string]publisherOutputTypeHandler{
@@ -164,13 +154,9 @@ func handlePublisherOutputTypeKafka(config cfg.Config, publisherSettings *Publis
 		Application: publisherSettings.Application,
 		Tags:        cfg.Tags(publisherSettings.Tags),
 	}
-	outputSettings.TopicId = publisherSettings.Name
 	outputSettings.Tracing.Enabled = false
-
-	if publisherSettings.Shared {
-		if outputSettings.TopicId, err = sharedKafkaTopicId(config, publisherSettings.Tags["group"]); err != nil {
-			return nil, err
-		}
+	if outputSettings.TopicId, err = kafkaTopicId(config, &publisherSettings.ModelId, publisherSettings.Shared); err != nil {
+		return nil, err
 	}
 
 	return &outputSettings, nil

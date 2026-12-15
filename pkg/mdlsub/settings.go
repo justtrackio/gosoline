@@ -5,12 +5,32 @@ import (
 	"time"
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
+	"github.com/justtrackio/gosoline/pkg/mdl"
 )
 
 const (
 	ConfigKeyMdlSub            = "mdlsub"
 	ConfigKeyMdlSubSubscribers = "mdlsub.subscribers"
+
+	sharedName = "publisher"
 )
+
+func kafkaTopicId(config cfg.Config, model *mdl.ModelId, shared bool) (string, error) {
+	if !shared {
+		return model.Name, nil
+	}
+
+	return sharedKafkaTopicId(config, model.Tags["group"])
+}
+
+// A source group can override the shared topic without renaming its consumer group.
+func sharedKafkaTopicId(config cfg.Config, group string) (string, error) {
+	if group == "" {
+		return sharedName, nil
+	}
+
+	return config.GetString("mdlsub.shared_kafka_topics."+group, sharedName)
+}
 
 type Settings struct {
 	Subscribers map[string]*SubscriberSettings `cfg:"subscribers"`

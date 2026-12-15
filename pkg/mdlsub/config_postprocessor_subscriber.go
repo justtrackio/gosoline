@@ -210,12 +210,11 @@ func kafkaSubscriberInputConfigPostProcessor(config cfg.GosoConf, name string, s
 	inputSettings.Tags = sourceModel.Tags
 	inputSettings.Application = sourceModel.Application
 	inputSettings.GroupId = sourceModel.Name
-	inputSettings.TopicId = sourceModel.Name
 	if sourceModel.Shared {
 		inputSettings.GroupId = sharedName
-		if inputSettings.TopicId, err = sharedKafkaTopicId(config, sourceModel.Tags["group"]); err != nil {
-			return nil, err
-		}
+	}
+	if inputSettings.TopicId, err = kafkaTopicId(config, &sourceModel.ModelId, sourceModel.Shared); err != nil {
+		return nil, err
 	}
 
 	return cfg.WithConfigSetting(inputKey, &inputSettings, cfg.SkipExisting), nil
