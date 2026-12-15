@@ -5,6 +5,7 @@ import (
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
 	"github.com/justtrackio/gosoline/pkg/kafka"
+	kafkaConsumer "github.com/justtrackio/gosoline/pkg/kafka/consumer"
 	"github.com/justtrackio/gosoline/pkg/stream"
 	"github.com/stretchr/testify/require"
 )
@@ -59,6 +60,7 @@ mdlsub:
 			require.NoError(t, err)
 			input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, inputKey)
 			require.NoError(t, err)
+			require.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
 			published, err := kafka.BuildFullTopicName(config, output.ToIdentity(), output.TopicId)
 			require.NoError(t, err)
 			subscribed, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)

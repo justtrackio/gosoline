@@ -102,7 +102,7 @@ func TestSubscriberTransportConfig(t *testing.T) {
 	input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, stream.ConfigurableInputKey(transportConsumer))
 	require.NoError(t, err)
 	assert.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
-	assert.Equal(t, kafkaConsumer.FirstOffset, input.StartOffset)
+	assert.Equal(t, kafkaConsumer.LastOffset, input.StartOffset)
 	assert.Equal(t, 17, input.MaxPollRecords)
 	topic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
 	require.NoError(t, err)
@@ -111,14 +111,21 @@ func TestSubscriberTransportConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "test-consumer-service-subscriber", group)
 
-	t.Setenv(strings.ToUpper(cfg.DefaultEnvKeyReplacer.Replace(stream.ConfigurableInputKey(transportConsumer)+".topic_id")), "backfill")
+	inputKey := stream.ConfigurableInputKey(transportConsumer)
+	t.Setenv(strings.ToUpper(cfg.DefaultEnvKeyReplacer.Replace(inputKey+".topic_id")), "backfill")
+	t.Setenv(strings.ToUpper(cfg.DefaultEnvKeyReplacer.Replace(inputKey+".start_offset")), "first")
 	config = subscriberProfileConfig(t, false)
-	require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.input", "kafka")))
+	require.NoError(t, config.Option(
+		cfg.WithConfigSetting("mdlsub.transport.input", "kafka"),
+		cfg.WithConfigSetting(inputKey+".processing_mode", "unordered"),
+	))
 	require.NoError(t, applySubscriberTransport(config))
-	input, err = cfg.GetSettings[stream.KafkaInputConfiguration](config, stream.ConfigurableInputKey(transportConsumer))
+	input, err = cfg.GetSettings[stream.KafkaInputConfiguration](config, inputKey)
 	require.NoError(t, err)
 	assert.Equal(t, "backfill", input.TopicId)
 	assert.Equal(t, "publisher", input.GroupId)
+	assert.Equal(t, kafkaConsumer.FirstOffset, input.StartOffset)
+	assert.Equal(t, kafkaConsumer.ProcessingModeUnordered, input.ProcessingMode)
 }
 
 func TestSubscriberTransportInvalidTransport(t *testing.T) {

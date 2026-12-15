@@ -40,8 +40,6 @@ func TestSubscriberTransportRejectsConflictingEnvironment(t *testing.T) {
 		consumer + ".retry.enabled":                "false",
 		consumer + ".retry.queue_id":               "unrelated",
 		input + ".type":                            "inMemory",
-		input + ".processing_mode":                 "unordered",
-		input + ".start_offset":                    "last",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(strings.ToUpper(cfg.DefaultEnvKeyReplacer.Replace(key)), value)

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
+	kafkaConsumer "github.com/justtrackio/gosoline/pkg/kafka/consumer"
 	"github.com/justtrackio/gosoline/pkg/kvstore"
 	"github.com/justtrackio/gosoline/pkg/stream"
 )
@@ -214,6 +215,7 @@ func kafkaSubscriberInputConfigPostProcessor(config cfg.GosoConf, name string, s
 		inputSettings.GroupId = sharedName
 	}
 	inputSettings.TopicId = inputSettings.GroupId
+	inputSettings.ProcessingMode = kafkaConsumer.ProcessingModeOrdered
 
 	return cfg.WithConfigSetting(inputKey, &inputSettings, cfg.SkipExisting), nil
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
-	kafkaConsumer "github.com/justtrackio/gosoline/pkg/kafka/consumer"
 	"github.com/justtrackio/gosoline/pkg/stream"
 )
 
@@ -126,8 +125,6 @@ func configureSharedKafkaInput(config cfg.GosoConf, consumer string, settings su
 
 	required[inputKey+".type"] = stream.InputTypeKafka
 	required[inputKey+".tags.group"] = settings.SourceGroup
-	required[inputKey+".processing_mode"] = string(kafkaConsumer.ProcessingModeOrdered)
-	required[inputKey+".start_offset"] = string(kafkaConsumer.FirstOffset)
 	required[consumerKey+".retry.enabled"] = true
 	required[consumerKey+".retry.type"] = "sqs"
 	required[consumerKey+".retry.queue_id"] = settings.RetryQueueID
