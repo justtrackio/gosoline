@@ -5,75 +5,75 @@ import (
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
 	"github.com/justtrackio/gosoline/pkg/kafka"
-	"github.com/justtrackio/gosoline/pkg/mdl"
+	kafkaConsumer "github.com/justtrackio/gosoline/pkg/kafka/consumer"
 	"github.com/justtrackio/gosoline/pkg/stream"
 	"github.com/stretchr/testify/require"
 )
 
 func TestKafkaPublisherSubscriberTopics(t *testing.T) {
 	for _, tc := range []struct {
-		group, sharedTopic string
+		name, override, topic, group string
+		shared                       bool
 	}{
-		{group: "management"},
-		{group: "management", sharedTopic: "entities"},
-		{group: "catalog", sharedTopic: "publisher"},
+		{name: "dedicated", topic: "app", group: "app"},
+		{name: "shared", shared: true, topic: "publisher", group: "publisher"},
+		{name: "override", shared: true, override: "entities", topic: "entities", group: "publisher"},
 	} {
-		for _, modelName := range []string{"app", "network"} {
-			shared := tc.sharedTopic != ""
-			t.Run(tc.group+"/"+modelName+"/"+tc.sharedTopic, func(t *testing.T) {
-				config := cfg.New(map[string]any{
-					"app": map[string]any{
-						"name":      "subscriber",
-						"env":       "test",
-						"namespace": "{app.name}",
-					},
-					"mdlsub": map[string]any{
-						"shared_kafka_topics": map[string]any{"management": "entities"},
-					},
-				})
-				modelId := mdl.ModelId{
-					Name:          modelName,
-					Application:   tc.group,
-					Tags:          map[string]string{"group": tc.group},
-					Env:           "test",
-					DomainPattern: "{app.name}",
-				}
-				output, err := handlePublisherOutputTypeKafka(config, &PublisherSettings{
-					ModelId: modelId,
-					Shared:  shared,
-				}, nil, "")
-				require.NoError(t, err)
-				publisher := output.(*stream.KafkaOutputConfiguration)
-				publishedTopic, err := kafka.BuildFullTopicName(config, publisher.ToIdentity(), publisher.TopicId)
-				require.NoError(t, err)
+		t.Run(tc.name, func(t *testing.T) {
+			config := cfg.New()
+			require.NoError(t, config.Option(
+				cfg.WithConfigBytes([]byte(`
+app:
+  name: subscriber
+  env: test
+  namespace: "{app.name}"
+  model_id: {domain_pattern: "{app.tags.group}"}
+  tags: {group: management}
+kafka:
+  naming: {topic_pattern: "{app.tags.group}-{topicId}"}
+mdlsub:
+  publishers:
+    app: {output_type: kafka}
+  subscribers:
+    app: {input: kafka, source: {tags: {group: management}}}
+`), "yml"),
+				cfg.WithConfigSetting("mdlsub.publishers.app.shared", tc.shared),
+				cfg.WithConfigSetting("mdlsub.subscribers.app.source.shared", tc.shared),
+			))
+			consumerName := "subscriber-app"
+			if tc.shared {
+				consumerName = "subscriber-management-publisher"
+			}
+			inputKey := stream.ConfigurableInputKey(consumerName)
+			const outputKey = "stream.output.publisher-app"
+			if tc.override != "" {
+				require.NoError(t, config.Option(
+					cfg.WithConfigSetting(inputKey+".topic_id", tc.override),
+					cfg.WithConfigSetting(outputKey+".topic_id", tc.override),
+				))
+			}
 
-				subscriber := &SubscriberSettings{
-					Input: stream.InputTypeKafka,
-					SourceModel: SubscriberModel{
-						ModelId: modelId,
-						Shared:  shared,
-					},
-				}
-				option, err := kafkaSubscriberInputConfigPostProcessor(config, modelName, subscriber, nil)
-				require.NoError(t, err)
-				require.NoError(t, config.Option(option))
-				inputKey, err := getInputConfigKey(config, modelName, subscriber.SourceModel)
-				require.NoError(t, err)
-				var input stream.KafkaInputConfiguration
-				require.NoError(t, config.UnmarshalKey(inputKey, &input))
-				subscribedTopic, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
-				require.NoError(t, err)
-
-				topicId, groupSuffix := modelName, modelName
-				if shared {
-					topicId, groupSuffix = tc.sharedTopic, "publisher"
-				}
-				require.Equal(t, tc.group+"-"+topicId, publishedTopic)
-				require.Equal(t, publishedTopic, subscribedTopic)
-				groupId, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
-				require.NoError(t, err)
-				require.Equal(t, "subscriber-subscriber-"+groupSuffix, groupId)
-			})
-		}
+			_, err := PublisherConfigPostProcessor(config)
+			require.NoError(t, err)
+			_, err = SubscriberConfigPostProcessor(config)
+			require.NoError(t, err)
+			output, err := cfg.GetSettings[stream.KafkaOutputConfiguration](config, outputKey)
+			require.NoError(t, err)
+			input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, inputKey)
+			require.NoError(t, err)
+			require.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
+			consumer, err := stream.ReadConsumerSettings(config, consumerName)
+			require.NoError(t, err)
+			require.Equal(t, tc.shared, consumer.IgnoreOnGetModelError.UnknownModel)
+			published, err := kafka.BuildFullTopicName(config, output.ToIdentity(), output.TopicId)
+			require.NoError(t, err)
+			subscribed, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)
+			require.NoError(t, err)
+			require.Equal(t, "management-"+tc.topic, published)
+			require.Equal(t, published, subscribed)
+			group, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
+			require.NoError(t, err)
+			require.Equal(t, "subscriber-subscriber-"+tc.group, group)
+		})
 	}
 }

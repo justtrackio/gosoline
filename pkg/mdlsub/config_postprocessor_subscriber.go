@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/justtrackio/gosoline/pkg/cfg"
+	kafkaConsumer "github.com/justtrackio/gosoline/pkg/kafka/consumer"
 	"github.com/justtrackio/gosoline/pkg/kvstore"
 	"github.com/justtrackio/gosoline/pkg/stream"
 )
@@ -114,12 +115,14 @@ func processSubscriberConfig(config cfg.GosoConf, name string, subscriberSetting
 		return fmt.Errorf("can not unmarshal consumer settings for subscriber %s: %w", name, err)
 	}
 
-	if consumerSettings.Input, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
+	if consumerName, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
 		return fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
 	}
 
-	if consumerName, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
-		return fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
+	consumerSettings.Input = consumerName
+	// Shared Kafka topics also contain models this consumer does not subscribe to.
+	if subscriberSettings.Input == stream.InputTypeKafka && subscriberSettings.SourceModel.Shared {
+		consumerSettings.IgnoreOnGetModelError.UnknownModel = true
 	}
 
 	consumerKey := stream.ConfigurableConsumerKey(consumerName)
@@ -210,13 +213,11 @@ func kafkaSubscriberInputConfigPostProcessor(config cfg.GosoConf, name string, s
 	inputSettings.Tags = sourceModel.Tags
 	inputSettings.Application = sourceModel.Application
 	inputSettings.GroupId = sourceModel.Name
-	inputSettings.TopicId = sourceModel.Name
 	if sourceModel.Shared {
 		inputSettings.GroupId = sharedName
-		if inputSettings.TopicId, err = sharedKafkaTopicId(config, sourceModel.Tags["group"]); err != nil {
-			return nil, err
-		}
 	}
+	inputSettings.TopicId = inputSettings.GroupId
+	inputSettings.ProcessingMode = kafkaConsumer.ProcessingModeOrdered
 
 	return cfg.WithConfigSetting(inputKey, &inputSettings, cfg.SkipExisting), nil
 }

@@ -10,6 +10,8 @@ import (
 const (
 	ConfigKeyMdlSub            = "mdlsub"
 	ConfigKeyMdlSubSubscribers = "mdlsub.subscribers"
+
+	sharedName = "publisher"
 )
 
 type Settings struct {
