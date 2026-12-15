@@ -124,13 +124,8 @@ func configureSharedKafkaInput(config cfg.GosoConf, consumer string, settings su
 		return nil
 	}
 
-	topicID, err := sharedKafkaTopicId(config, settings.SourceGroup)
-	if err != nil {
-		return err
-	}
 	required[inputKey+".type"] = stream.InputTypeKafka
 	required[inputKey+".tags.group"] = settings.SourceGroup
-	required[inputKey+".topic_id"] = topicID
 	required[inputKey+".processing_mode"] = string(kafkaConsumer.ProcessingModeOrdered)
 	required[inputKey+".start_offset"] = string(kafkaConsumer.FirstOffset)
 	required[consumerKey+".retry.enabled"] = true

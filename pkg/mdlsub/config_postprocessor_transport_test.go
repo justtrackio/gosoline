@@ -31,7 +31,6 @@ app:
   tags: {group: consumer-service}
 mdlsub:
   transport: {source_group: catalog}
-  shared_kafka_topics: {catalog: entities}
   subscribers:
     client-v0:
       output: transport-profile-store
@@ -50,7 +49,7 @@ stream:
       type: transport-profile-test
       max_poll_records: 17
       tags: {group: "{app.tags.group}-{app.name}"}
-      topic_id: legacy-override
+      topic_id: entities
     subscriber-mcoins-marketing-partner-auth-publisher:
       type: transport-profile-test
     subscriber-firebaseInstanceId:
@@ -111,6 +110,15 @@ func TestSubscriberTransportConfig(t *testing.T) {
 	group, err := kafka.BuildFullConsumerGroupId(config, input.GroupId)
 	require.NoError(t, err)
 	assert.Equal(t, "test-consumer-service-subscriber", group)
+
+	t.Setenv(strings.ToUpper(cfg.DefaultEnvKeyReplacer.Replace(stream.ConfigurableInputKey(transportConsumer)+".topic_id")), "backfill")
+	config = subscriberProfileConfig(t, false)
+	require.NoError(t, config.Option(cfg.WithConfigSetting("mdlsub.transport.input", "kafka")))
+	require.NoError(t, applySubscriberTransport(config))
+	input, err = cfg.GetSettings[stream.KafkaInputConfiguration](config, stream.ConfigurableInputKey(transportConsumer))
+	require.NoError(t, err)
+	assert.Equal(t, "backfill", input.TopicId)
+	assert.Equal(t, "publisher", input.GroupId)
 }
 
 func TestSubscriberTransportInvalidTransport(t *testing.T) {

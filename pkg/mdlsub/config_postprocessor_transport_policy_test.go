@@ -40,7 +40,6 @@ func TestSubscriberTransportRejectsConflictingEnvironment(t *testing.T) {
 		consumer + ".retry.enabled":                "false",
 		consumer + ".retry.queue_id":               "unrelated",
 		input + ".type":                            "inMemory",
-		input + ".topic_id":                        "other",
 		input + ".processing_mode":                 "unordered",
 		input + ".start_offset":                    "last",
 	} {
