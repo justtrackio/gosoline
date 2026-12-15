@@ -40,10 +40,11 @@ mdlsub:
 				cfg.WithConfigSetting("mdlsub.publishers.app.shared", tc.shared),
 				cfg.WithConfigSetting("mdlsub.subscribers.app.source.shared", tc.shared),
 			))
-			inputKey := "stream.input.subscriber-app"
+			consumerName := "subscriber-app"
 			if tc.shared {
-				inputKey = "stream.input.subscriber-management-publisher"
+				consumerName = "subscriber-management-publisher"
 			}
+			inputKey := stream.ConfigurableInputKey(consumerName)
 			const outputKey = "stream.output.publisher-app"
 			if tc.override != "" {
 				require.NoError(t, config.Option(
@@ -61,6 +62,9 @@ mdlsub:
 			input, err := cfg.GetSettings[stream.KafkaInputConfiguration](config, inputKey)
 			require.NoError(t, err)
 			require.Equal(t, kafkaConsumer.ProcessingModeOrdered, input.ProcessingMode)
+			consumer, err := stream.ReadConsumerSettings(config, consumerName)
+			require.NoError(t, err)
+			require.Equal(t, tc.shared, consumer.IgnoreOnGetModelError.UnknownModel)
 			published, err := kafka.BuildFullTopicName(config, output.ToIdentity(), output.TopicId)
 			require.NoError(t, err)
 			subscribed, err := kafka.BuildFullTopicName(config, input.ToIdentity(), input.TopicId)

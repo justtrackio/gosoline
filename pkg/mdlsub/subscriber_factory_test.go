@@ -43,9 +43,7 @@ func TestSubscriberFactoryRejectsConflictingInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := subscriberProfileConfig(t, false)
 			require.NoError(t, config.Option(
-				cfg.WithConfigSetting("mdlsub.subscribers.client-v0.input", stream.InputTypeKafka),
 				cfg.WithConfigSetting("mdlsub.subscribers.client-v0.persist_grace_time", "1s"),
-				cfg.WithConfigSetting("mdlsub.subscribers.country.input", stream.InputTypeKafka),
 				tc.override,
 			))
 			outputs := make(map[string]string)

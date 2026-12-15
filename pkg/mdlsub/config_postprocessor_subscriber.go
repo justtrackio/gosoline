@@ -115,12 +115,14 @@ func processSubscriberConfig(config cfg.GosoConf, name string, subscriberSetting
 		return fmt.Errorf("can not unmarshal consumer settings for subscriber %s: %w", name, err)
 	}
 
-	if consumerSettings.Input, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
+	if consumerName, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
 		return fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
 	}
 
-	if consumerName, err = GetSubscriberFQN(config, name, subscriberSettings.SourceModel); err != nil {
-		return fmt.Errorf("can not get subscriber fqn for subscriber %s: %w", name, err)
+	consumerSettings.Input = consumerName
+	// Shared Kafka topics also contain models this consumer does not subscribe to.
+	if subscriberSettings.Input == stream.InputTypeKafka && subscriberSettings.SourceModel.Shared {
+		consumerSettings.IgnoreOnGetModelError.UnknownModel = true
 	}
 
 	consumerKey := stream.ConfigurableConsumerKey(consumerName)

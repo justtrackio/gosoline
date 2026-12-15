@@ -47,17 +47,19 @@ app:
   model_id:
     domain_pattern: "{app.tags.project}.{app.tags.family}.{app.tags.group}"
 mdlsub:
-  transport: {input: kafka, source_group: catalog, only: true, retry_queue_id: catalog-entity-retry}
   subscribers:
     item:
+      input: kafka
       output: transport-fixture-item
       source: {tags: {group: catalog}, shared: true}
     country:
+      input: kafka
       output: transport-fixture-country
       source: {tags: {group: catalog}, shared: true}
-    unrelated:
-      output: must-not-be-created
-      source: {tags: {group: other}}
+stream:
+  consumer:
+    subscriber-mcoins-marketing-catalog-publisher:
+      retry: {enabled: true, queue_id: catalog-entity-retry}
 cloud:
   aws:
     defaults:
@@ -81,6 +83,7 @@ cloud:
 	return []suite.Option{
 		suite.WithConfigBytes([]byte(config), "yml"),
 		suite.WithoutAutoDetectedComponents("localstack"),
+		suite.WithStreamConsumerRetryDisabled,
 		factory,
 	}
 }
