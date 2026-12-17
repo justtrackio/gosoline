@@ -301,20 +301,26 @@ func ProvideHttpClient(ctx context.Context, config cfg.Config, logger log.Logger
 	type httpClientName string
 
 	return appctx.Provide(ctx, httpClientName(name), func() (Client, error) {
-		return newHttpClient(ctx, config, logger, name, options)
+		settings, err := UnmarshalClientSettings(config, name)
+		if err != nil {
+			return nil, fmt.Errorf("failed to unmarshal client settings: %w", err)
+		}
+
+		return NewHttpClientWithSettings(ctx, config, logger, name, settings, options...)
 	})
 }
 
-func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, name string, options []Option) (Client, error) {
+// NewHttpClientWithSettings constructs a new client using the complete settings
+// value instead of reading HTTP client configuration. Callers supply any defaults;
+// zero values are preserved. The client is not cached. Client, dialer, and transport
+// options are applied after the settings. Config is still used to provide tracing.
+func NewHttpClientWithSettings(ctx context.Context, config cfg.Config, logger log.Logger, name string, settings Settings, options ...Option) (Client, error) {
 	metricWriter := metric.NewWriter(metricNamespace)
 	tracer, err := tracing.ProvideInstrumentor(ctx, config, logger)
 	if err != nil {
 		return nil, err
 	}
-	settings, err := UnmarshalClientSettings(config, name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal client settings: %w", err)
-	}
+	clientOptions, dialerOptions, transportOptions := partitionOptions(options)
 
 	if settings.TransportSettings.InsecureSkipVerify {
 		logger.Warn(
@@ -323,8 +329,6 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 			name,
 		)
 	}
-
-	clientOptions, dialerOptions, transportOptions := partitionOptions(options)
 
 	restyClient, err := newRestyClient(tracer, settings, dialerOptions, transportOptions)
 	if err != nil {
