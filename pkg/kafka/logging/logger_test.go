@@ -62,21 +62,21 @@ func (s *LoggerTestSuite) TestErrorPreservesPercentSigns() {
 
 func (s *LoggerTestSuite) TestWarn() {
 	s.baseLogger.EXPECT().WithFields(log.Fields{}).Return(s.baseLogger).Once()
-	s.baseLogger.EXPECT().Warn(matcher.Context, "some error")
+	s.baseLogger.EXPECT().Warn(matcher.Context, "%s", "some error")
 
 	s.logger.Log(kgo.LogLevelWarn, "some error")
 }
 
 func (s *LoggerTestSuite) TestInfo() {
 	s.baseLogger.EXPECT().WithFields(log.Fields{}).Return(s.baseLogger).Once()
-	s.baseLogger.EXPECT().Info(matcher.Context, "some error")
+	s.baseLogger.EXPECT().Info(matcher.Context, "%s", "some error")
 
 	s.logger.Log(kgo.LogLevelInfo, "some error")
 }
 
 func (s *LoggerTestSuite) TestDebug() {
 	s.baseLogger.EXPECT().WithFields(log.Fields{}).Return(s.baseLogger).Once()
-	s.baseLogger.EXPECT().Debug(matcher.Context, "some error")
+	s.baseLogger.EXPECT().Debug(matcher.Context, "%s", "some error")
 
 	s.logger.Log(kgo.LogLevelDebug, "some error")
 }
@@ -116,7 +116,7 @@ func (s *LoggerTestSuite) TestLogGroupManageLoopErrorAsWarning() {
 	s.baseLogger.EXPECT().WithFields(log.Fields{
 		"err": connRefusedErr,
 	}).Return(s.baseLogger).Once()
-	s.baseLogger.EXPECT().Warn(matcher.Context, logging.KgoGroupManageLoopError)
+	s.baseLogger.EXPECT().Warn(matcher.Context, "%s", logging.KgoGroupManageLoopError)
 
 	s.logger.Log(kgo.LogLevelError, logging.KgoGroupManageLoopError, "err", connRefusedErr)
 }

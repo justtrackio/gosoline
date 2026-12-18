@@ -153,7 +153,7 @@ func (c *Consumer) processAggregateMessage(ctx context.Context, msg *Message, pr
 			ctx,
 			m,
 			// we can only retry aggregate messages if we haven't acknowledged them yet and support native retry
-			c.settings.AggregateMessageMode == AggregateMessageModeAtLeastOnce && c.hasNativeRetry(),
+			c.aggregateMessageMode() == AggregateMessageModeAtLeastOnce && c.hasNativeRetry(),
 		)
 		anySucceeded = anySucceeded || succeeded
 		allSucceeded = allSucceeded && succeeded
@@ -164,7 +164,7 @@ func (c *Consumer) processAggregateMessage(ctx context.Context, msg *Message, pr
 		c.writeMetricDurationAndProcessedCount(ctx, duration, 1)
 	}
 
-	if c.settings.AggregateMessageMode == AggregateMessageModeAtMostOnce {
+	if c.aggregateMessageMode() == AggregateMessageModeAtMostOnce {
 		return anySucceeded
 	}
 
@@ -307,4 +307,12 @@ func (c *Consumer) hasNativeRetry() bool {
 	_, ok := c.input.(RetryingInput)
 
 	return ok
+}
+
+func (c *Consumer) aggregateMessageMode() string {
+	if _, redeliversWholeRecords := c.input.(*kafkaShareInput); redeliversWholeRecords {
+		return AggregateMessageModeAtLeastOnce
+	}
+
+	return c.settings.AggregateMessageMode
 }
