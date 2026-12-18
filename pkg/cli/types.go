@@ -104,10 +104,18 @@ type FlagKind string
 const (
 	// FlagKindBool parses a boolean switch; a bare switch is true and explicit values use =.
 	FlagKindBool FlagKind = "bool"
-	// FlagKindString parses a flag as a single string value where the last occurrence wins.
+	// FlagKindString parses a single string value.
 	FlagKindString FlagKind = "string"
 	// FlagKindList parses every occurrence of a flag into a string slice.
 	FlagKindList FlagKind = "list"
+	// FlagKindInt parses a decimal int64.
+	FlagKindInt FlagKind = "int"
+	// FlagKindUint parses a decimal uint64.
+	FlagKindUint FlagKind = "uint"
+	// FlagKindFloat parses a float64.
+	FlagKindFloat FlagKind = "float"
+	// FlagKindDuration parses a time.Duration.
+	FlagKindDuration FlagKind = "duration"
 )
 
 // Flag defines a supported CLI flag and how it maps into application configuration.

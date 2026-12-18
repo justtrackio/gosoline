@@ -53,6 +53,7 @@ type GosoConf interface {
 
 type config struct {
 	envProvider    EnvProvider
+	providers      map[string]Provider
 	sanitizers     []Sanitizer
 	settings       *mapx.MapX
 	envKeyPrefix   string

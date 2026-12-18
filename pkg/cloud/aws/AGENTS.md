@@ -9,6 +9,7 @@
 
 ## Key areas
 - Client factories live beside each service (e.g., `sqs/`, `sns/`, `kinesis/`).
+- `application.WithConfigProvider("ssm", ssm.ConfigProvider)` enables explicit Parameter Store mappings. Configure the SSM client before loading the provider file. See `pkg/cli/README.md`.
 - Shared helpers (middleware, retry, credentials) at package root: `awsv2*.go`, `credentials*.go`, `error.go`.
 - `UnmarshalDefaultClientSettings` reads `cloud.aws.defaults.clients.default` over `cloud.aws.defaults`, without service-specific or named-client settings. Backoff uses the shared reader, including its `exec.backoff` fallback.
 - Naming uses `cfg.Identity.Format()` with pattern-based macros; service tests assert patterns under each subpackage's `*_test.go`.

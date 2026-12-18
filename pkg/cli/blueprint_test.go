@@ -333,7 +333,7 @@ func (s *BlueprintTestSuite) TestFlagEmptyValueOmitted() {
 	s.Empty(bp.Flags)
 }
 
-func (s *BlueprintTestSuite) TestStringFlagLastValueWins() {
+func (s *BlueprintTestSuite) TestStringFlagAliasesCannotRepeat() {
 	router := cli.NewRouter(nil)
 	router.Cmd(cli.Cmd{
 		Name: "run",
@@ -342,13 +342,14 @@ func (s *BlueprintTestSuite) TestStringFlagLastValueWins() {
 		},
 	})
 
-	bp := s.newBlueprint(router, s.newInput([]string{"run"}, []cli.InputFlag{
-		{Name: "env", Value: "from-long"},
-		{Name: "e", Value: "from-short"},
-	}))
-
-	s.Len(bp.Flags, 1)
-	s.Equal(cli.BlueprintFlag{Key: "env", Value: "from-short"}, bp.Flags[0])
+	s.assertBlueprintError(
+		router,
+		s.newInput([]string{"run"}, []cli.InputFlag{
+			{Name: "env", Value: "from-long"},
+			{Name: "e", Value: "from-short"},
+		}),
+		"repeated scalar flag --env",
+	)
 }
 
 func (s *BlueprintTestSuite) TestUnsupportedFlagKind() {
@@ -360,7 +361,7 @@ func (s *BlueprintTestSuite) TestUnsupportedFlagKind() {
 		},
 	})
 
-	s.assertBlueprintError(router, s.newInput([]string{"run"}, nil), `unsupported cli flag kind "unknown" for flag "env"`)
+	s.assertBlueprintError(router, s.newInput([]string{"run"}, nil), `invalid default for flag "env": unsupported cli flag kind "unknown"`)
 }
 
 func (s *BlueprintTestSuite) TestMultipleFlags() {
