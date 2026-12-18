@@ -13,7 +13,7 @@
 - `postprocessor.go`, `sanitizer.go` - value normalization and validation hooks.
 
 ## Common tasks
-- Add config sources: extend `Option` builders in `options.go` and hook a `Provider` implementation.
+- Register a file/byte loader with `WithProvider` or `application.WithConfigProvider`. A top-level `$provider` selects it for that document. Merge only the returned map, in input order. See `pkg/cli/README.md` for SSM examples.
 - Update identity behavior: touch `application_identifiers.go`, update docs + relevant tests.
 - Update naming patterns: touch `application_identifiers.go` (Format method), ensure downstream packages (sqs, sns, kinesis, kafka, redis) still pass.
 - Enhance sanitization: implement `Sanitizer` and register it via `Option`.

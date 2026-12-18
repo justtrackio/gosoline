@@ -12,6 +12,7 @@ import (
 	"github.com/justtrackio/gosoline/pkg/metric"
 	"github.com/justtrackio/gosoline/pkg/tracing"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -39,6 +40,24 @@ func (m testModule) Boot(config cfg.Config, _ log.Logger) error {
 
 func (m testModule) Run(_ context.Context) error {
 	return nil
+}
+
+func TestConfigProviderRegistrationOrder(t *testing.T) {
+	ctx := t.Context()
+	logger := log.NewLogger()
+	config := cfg.New()
+	_, err := application.NewWithInterfaces(ctx, config, logger, []application.Option{
+		application.WithConfigBytes([]byte("$provider: test"), "yaml"),
+		application.WithConfigProvider("test", func(startup context.Context, current cfg.Config, l log.Logger, settings map[string]any) (map[string]any, error) {
+			require.Equal(t, ctx, startup)
+			require.Same(t, config, current)
+			require.Same(t, logger, l)
+			require.Empty(t, settings)
+
+			return nil, context.Canceled
+		}),
+	}...)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestDefaultConfigParser(t *testing.T) {

@@ -67,6 +67,47 @@ YAML configuration file in occurrence order using the already parsed values.
 Do not add `application.WithConfigFileFlag` or `WithConfigFlags` to parse argv
 again. Files affect application configuration, not `UnmarshalFlags`.
 
+## Load configuration from AWS Systems Manager Parameter Store
+
+Register the SSM provider on the CLI:
+
+```go
+root := cli.NewCli(cli.WithAppOptions(
+    application.WithConfigProvider("ssm", ssm.ConfigProvider),
+))
+```
+
+Import `ssm` from `github.com/justtrackio/gosoline/pkg/cloud/aws/ssm`.
+For an application without `pkg/cli`, pass the same application option alongside
+`application.WithConfigFileFlag`.
+
+Create `config.ssm.yaml` with explicit mappings from config keys to parameter names:
+
+```yaml
+$provider: ssm
+client: default
+parameters:
+  db.default.password: /{app.env}/{app.name}/db/password
+  redis.default.password: /shared/redis/password
+```
+
+```sh
+./app --config config.yaml --config config.ssm.yaml --config config.local.yaml
+```
+
+`$provider` selects the loader. The filename is arbitrary. Set the application
+identity and AWS client settings in `config.yaml` or the environment before
+loading the SSM file. `client` selects `cloud.aws.ssm.clients.<name>` and
+defaults to `default`. Parameter names support Gosoline identity placeholders.
+
+At startup the provider reads each parameter with decryption enabled. Only the
+resolved values enter the configuration. Later files can override them, and
+environment overrides still apply. An unknown provider, invalid mapping or
+failed lookup stops startup. `cfg.DebugConfig` uses its usual key and value
+checks, which can miss short secrets under names such as `auth.pin`.
+Only load trusted files: they can request parameters
+accessible to the application's AWS credentials.
+
 ## Parsing and help
 
 Use `Execute` to run a CLI without terminating the process:

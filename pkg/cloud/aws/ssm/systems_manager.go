@@ -25,7 +25,7 @@ type simpleSystemsManager struct {
 	client Client
 }
 
-func NewSimpleSystemsManager(ctx context.Context, config cfg.Config, logger log.Logger, clientName string, optFns ...ClientOption) (*simpleSystemsManager, error) {
+func NewSimpleSystemsManager(ctx context.Context, config cfg.Config, logger log.Logger, clientName string, optFns ...ClientOption) (SimpleSystemsManager, error) {
 	client, err := ProvideClient(ctx, config, logger, clientName, optFns...)
 	if err != nil {
 		return nil, fmt.Errorf("can not create ssm client: %w", err)
@@ -67,6 +67,10 @@ func (m simpleSystemsManager) GetParameter(ctx context.Context, path string) (st
 	out, err := m.client.GetParameter(ctx, input)
 	if err != nil {
 		return "", err
+	}
+
+	if out == nil || out.Parameter == nil || out.Parameter.Value == nil {
+		return "", fmt.Errorf("SSM returned no parameter value")
 	}
 
 	return *out.Parameter.Value, nil

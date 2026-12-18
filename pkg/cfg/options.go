@@ -2,6 +2,7 @@ package cfg
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -18,6 +19,27 @@ func (c *configFiles) Set(value string) error {
 	*c = append(*c, value)
 
 	return nil
+}
+
+// WithProvider registers a provider for subsequent file and byte loads on this configuration.
+func WithProvider(name string, provider Provider) Option {
+	return func(cfg *config) error {
+		if strings.TrimSpace(name) == "" || provider == nil {
+			return fmt.Errorf("invalid config provider %q", name)
+		}
+
+		if cfg.providers == nil {
+			cfg.providers = make(map[string]Provider)
+		}
+
+		if _, exists := cfg.providers[name]; exists {
+			return fmt.Errorf("config provider %q already registered", name)
+		}
+
+		cfg.providers[name] = provider
+
+		return nil
+	}
 }
 
 func WithConfigBytes(bytes []byte, format string) Option {
