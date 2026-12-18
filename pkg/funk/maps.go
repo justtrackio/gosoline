@@ -18,9 +18,7 @@ func MergeMaps[K comparable, V any, M ~map[K]V](m ...M) M {
 
 	out := make(M, length)
 	for _, item := range m {
-		for k, v := range item {
-			out[k] = v
-		}
+		maps.Copy(out, item)
 	}
 
 	return out

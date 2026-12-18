@@ -2,6 +2,8 @@ package stream
 
 import (
 	"fmt"
+
+	"github.com/justtrackio/gosoline/pkg/funk"
 )
 
 const (
@@ -35,14 +37,8 @@ func GetCompressionAttribute(attributes map[string]string) *CompressionType {
 
 func NewMessage(body string, attributes ...map[string]string) *Message {
 	msg := &Message{
-		Attributes: map[string]string{},
+		Attributes: funk.MergeMaps(attributes...),
 		Body:       body,
-	}
-
-	for _, attrs := range attributes {
-		for k, v := range attrs {
-			msg.Attributes[k] = v
-		}
 	}
 
 	return msg

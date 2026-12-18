@@ -357,13 +357,12 @@ Model selection, nil-model and decoding failures follow the same retry policy as
 callback failures. Aggregate panic recovery uses the effective aggregate retry
 policy rather than just the primary transport's native-redelivery capability.
 
-`Message` JSON serialization uses the `attributes`/`body` representation.
-Attribute values must be strings; numeric and boolean values are rejected
-rather than converted. Bodies are serialized directly as JSON strings, without
-base64 encoding or special handling of the `goso.body.base64` attribute.
-All attributes, including the payload-format `encoding` attribute, are preserved.
-Bodies, attribute keys and attribute values are expected to be valid UTF-8 strings;
-arbitrary binary bodies are not guaranteed to survive JSON serialization or SQS retries.
+`Message` JSON envelopes use `attributes` and `body`. Attribute keys and values
+must be UTF-8 strings. The JSON encoder uses Base64 for non-UTF-8 bodies and
+sets `goso.body.base64` to `"true"`. A body already marked this way passes
+through unchanged. The JSON decoder restores the bytes and removes the marker
+before payload decoding. This applies to individual messages, aggregates and
+retries.
 
 ## Related packages
 - `pkg/cloud/aws/sqs`, `sns`, `kinesis` - AWS transport clients
