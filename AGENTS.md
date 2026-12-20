@@ -110,6 +110,12 @@ Operate in this repository as the maintainer of the **gosoline** application fra
 | `grpcserver/` | gRPC server support |
 | `kafka/` | Kafka integration (topics, consumer groups) |
 
+`NewHttpClientWithSettings` constructs a fresh HTTP client from complete settings,
+without reading HTTP client configuration. Callers supply defaults; zero values are
+preserved. Existing client, dialer, and transport options apply afterward.
+`ProvideHttpClient` still reads configuration and caches clients by name, delegating
+construction to `NewHttpClientWithSettings`.
+
 ### Observability
 | Package | Purpose |
 |---------|---------|
