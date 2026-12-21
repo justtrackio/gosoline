@@ -126,7 +126,7 @@ func (f FixtureSet) Write(ctx context.Context) error {
 	for _, item := range items {
 		mdl := refl.ValueToPointerValue(item)
 
-		if model, err = transformer.transform(ctx, mdl); err != nil {
+		if model, err = transformer.transform(ctx, mdl, res.spec.CrudType); err != nil {
 			return fmt.Errorf("failed to transform model %s: %w", f.source.String(), err)
 		}
 
