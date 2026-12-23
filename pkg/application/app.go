@@ -12,6 +12,7 @@ import (
 )
 
 type App struct {
+	configProviders      []SetupOption
 	configOptions        []ConfigOption
 	configPostProcessors []cfg.PostProcessor
 	kernelOptions        []KernelOption
@@ -83,6 +84,12 @@ func NewWithInterfaces(ctx context.Context, config cfg.GosoConf, logger log.Goso
 
 	for _, opt := range options {
 		opt(app)
+	}
+
+	for _, register := range app.configProviders {
+		if err = register(ctx, config, logger); err != nil {
+			return nil, fmt.Errorf("can not register config provider: %w", err)
+		}
 	}
 
 	for _, opt := range app.configOptions {

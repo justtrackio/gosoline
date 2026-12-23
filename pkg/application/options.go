@@ -33,6 +33,9 @@ type (
 	SetupOption  func(ctx context.Context, config cfg.GosoConf, logger log.GosoLogger) error
 )
 
+// ConfigProvider resolves a document using the configuration loaded so far and the startup logger.
+type ConfigProvider func(ctx context.Context, config cfg.Config, logger log.Logger, settings map[string]any) (map[string]any, error)
+
 func WithAppCtxValue[T any](valueFactory appctx.ContextValueFactory[T]) Option {
 	return func(app *App) {
 		app.addSetupOption(func(ctx context.Context, config cfg.GosoConf, logger log.GosoLogger) error {
@@ -90,6 +93,21 @@ func WithConfigDebug(app *App) {
 			}, nil
 		}, kernelPkg.PositionEnd)
 	})
+}
+
+// WithConfigProvider registers a named $provider before any configuration files or bytes are loaded.
+func WithConfigProvider(name string, provider ConfigProvider) Option {
+	return func(app *App) {
+		app.configProviders = append(app.configProviders, func(ctx context.Context, config cfg.GosoConf, logger log.GosoLogger) error {
+			if provider == nil {
+				return fmt.Errorf("nil config provider %q", name)
+			}
+
+			return config.Option(cfg.WithProvider(name, func(current cfg.Config, settings map[string]any) (map[string]any, error) {
+				return provider(ctx, current, logger, settings)
+			}))
+		})
+	}
 }
 
 func WithConfigBytes(bytes []byte, format string) Option {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -188,7 +189,7 @@ func writeExample(w io.Writer, index int, example CmdExample, lineLength int) er
 }
 
 func writeIndentedLines(w io.Writer, indent string, text string) error {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if err := fprintf(w, "%s%s\n", indent, line); err != nil {
 			return err
 		}
@@ -198,7 +199,7 @@ func writeIndentedLines(w io.Writer, indent string, text string) error {
 }
 
 func writeWrappedLines(w io.Writer, indent string, text string, lineLength int) error {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		wrapped := wrapLine(line, indent, lineLength)
 
 		for _, wrappedLine := range wrapped {
@@ -254,6 +255,7 @@ func wrapLine(line string, prefix string, lineLength int) []string {
 
 	lines := make([]string, 0)
 	current := words[0]
+
 	for _, word := range words[1:] {
 		if len(current)+1+len(word) <= available {
 			current += " " + word
@@ -296,6 +298,7 @@ func helpEntries(router *Router) []helpEntry {
 
 	groupNames := append([]string(nil), router.groupNames...)
 	sort.Strings(groupNames)
+
 	for _, name := range groupNames {
 		group := router.groups[name]
 		entries = append(entries, helpEntry{
@@ -306,6 +309,7 @@ func helpEntries(router *Router) []helpEntry {
 
 	cmdNames := append([]string(nil), router.cmdNames...)
 	sort.Strings(cmdNames)
+
 	for _, name := range cmdNames {
 		cmd := router.cmds[name]
 		entries = append(entries, helpEntry{
@@ -313,7 +317,8 @@ func helpEntries(router *Router) []helpEntry {
 			description: cmd.Description,
 		})
 	}
-	sort.Slice(entries, func(i, j int) bool {
+
+	sort.Slice(entries, func(i int, j int) bool {
 		return entries[i].usage < entries[j].usage
 	})
 
@@ -426,7 +431,9 @@ func maxHelpEntryWidth(entries []helpEntry) int {
 func hasHelpFlag(input *Input) bool {
 	for _, flag := range input.Flags {
 		if flag.Name == helpFlagName || flag.Name == "h" {
-			return true
+			value, err := strconv.ParseBool(flag.Value)
+
+			return err == nil && value
 		}
 	}
 

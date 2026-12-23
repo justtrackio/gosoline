@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/justtrackio/gosoline/pkg/appctx"
 	"github.com/justtrackio/gosoline/pkg/application"
@@ -26,6 +27,14 @@ func (e *cmdNotFoundError) Error() string {
 	return fmt.Sprintf("unknown command %q", strings.Join(e.cmd, " "))
 }
 
+type applicationExitError struct {
+	code int
+}
+
+func (e *applicationExitError) Error() string {
+	return fmt.Sprintf("application exited with code %d", e.code)
+}
+
 // Cli wires command routing, option parsing, and gosoline application startup for command line programs.
 type Cli struct {
 	*Router
@@ -40,7 +49,7 @@ type Cli struct {
 	appOptions []application.Option
 }
 
-// NewCli creates a CLI with the default router and applies the provided options when Run is called.
+// NewCli creates a CLI with the default router and applies options on its first execution.
 func NewCli(options ...Option) *Cli {
 	router := NewRouter(nil)
 
@@ -52,7 +61,7 @@ func NewCli(options ...Option) *Cli {
 	return &Cli{
 		Router:         router,
 		helpLineLength: defaultHelpLineLength,
-		flags:          nil,
+		flags:          []Flag{{Long: "config", Short: "c", Kind: FlagKindList, Description: "path to a YAML configuration file (repeatable)"}},
 		cliOptions:     options,
 		appOptions:     defaultAppOptions,
 	}
@@ -60,39 +69,66 @@ func NewCli(options ...Option) *Cli {
 
 // Run parses process arguments, resolves the selected command, and starts the configured gosoline application.
 func (c *Cli) Run() {
+	err := c.Execute(context.Background(), os.Args[1:])
+	if err == nil {
+		return
+	}
+
+	if cmdErr, ok := errors.AsType[*cmdNotFoundError](err); ok {
+		if err := c.writeCmdNotFound(os.Stderr, os.Stdout, cmdErr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	} else if c.input == nil || !c.writeHelpForNoModules(err, os.Stdout, os.Stderr, c.input.Arguments) {
+		fmt.Fprintln(os.Stderr, err)
+	}
+
+	if exitErr, ok := errors.AsType[*applicationExitError](err); ok {
+		os.Exit(exitErr.code)
+	}
+
+	os.Exit(1)
+}
+
+// Execute parses args (without the program name) and runs the selected command.
+// It returns parsing, startup, and execution errors instead of exiting the process.
+// Help is written to stdout. The caller's context is passed to the application.
+// Executions on the same Cli must not run concurrently.
+func (c *Cli) Execute(ctx context.Context, args []string) error {
 	var err error
+	var blueprint *Blueprint
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	for _, opt := range c.cliOptions {
 		opt(c)
 	}
 
-	if c.input, err = NewInputWithRouter(os.Args[1:], c.Router, c.flags...); err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+	c.cliOptions = nil
+
+	if c.input, err = NewInputWithRouter(args, c.Router, c.flags...); err != nil {
+		return err
 	}
 
-	if hasHelpFlag(c.input) {
-		if err := c.writeHelp(os.Stdout, c.input.Arguments...); err != nil {
-			fmt.Println(err)
-			os.Exit(1)
-		}
+	_, helpCommandRegistered := c.cmds[helpFlagName]
 
-		return
+	helpCommand := helpCommandRegistered && len(c.input.Arguments) > 0 && c.input.Arguments[0] == helpFlagName
+	if hasHelpFlag(c.input) || helpCommand {
+		return c.writeHelp(os.Stdout, trimHelpCommand(c.input.Arguments)...)
 	}
 
-	blueprint, err := NewBlueprint(c.Router, c.input, c.flags...)
-	if err != nil {
-		if cmdErr, ok := err.(*cmdNotFoundError); ok {
-			if err := c.writeCmdNotFound(os.Stderr, os.Stdout, cmdErr); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-
-			os.Exit(1)
-		}
-
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if blueprint, err = NewBlueprint(c.Router, c.input, c.flags...); err != nil {
+		return err
 	}
+
+	return c.runApp(ctx, blueprint)
+}
+
+func (c *Cli) runApp(ctx context.Context, blueprint *Blueprint) error {
+	var err error
+	var ker kernelPkg.Kernel
+	var exitCode atomic.Int32
 
 	appOptions := funk.Concat(c.appOptions, blueprint.AppOptions)
 	appOptions = append(appOptions, application.WithConfigSetting("cli.cmd", blueprint.Cmd))
@@ -101,19 +137,18 @@ func (c *Cli) Run() {
 	for _, flag := range blueprint.Flags {
 		appOptions = append(appOptions, flag.AppOptions...)
 
-		key := fmt.Sprintf("cli.flags.%s", strings.ReplaceAll(flag.Key, "-", "_"))
-		appOptions = append(appOptions, application.WithConfigSetting(key, flag.Value))
+		if flag.Key == "config" {
+			for _, path := range flag.Value.([]string) {
+				appOptions = append(appOptions, application.WithConfigFile(path, "yml"))
+			}
+		}
 
 		if flag.CustomKey != "" {
 			appOptions = append(appOptions, application.WithConfigSetting(flag.CustomKey, flag.Value))
 		}
 	}
 
-	c.runApp(appOptions, blueprint.Cmd)
-}
-
-func (c *Cli) runApp(appOptions []application.Option, helpPath []string) {
-	ctx := appctx.WithContainer(context.Background())
+	ctx = blueprint.flagsContext(appctx.WithContainer(ctx))
 	config := cfg.New(map[string]any{
 		"app": map[string]any{
 			"env":  "dev",
@@ -123,18 +158,21 @@ func (c *Cli) runApp(appOptions []application.Option, helpPath []string) {
 
 	logger := log.NewLoggerWithInterfaces(clock.NewRealClock(), []log.Handler{})
 
-	var err error
-	var ker kernelPkg.Kernel
-	if ker, err = application.NewWithInterfaces(ctx, config, logger, appOptions...); err != nil {
-		if c.writeHelpForNoModules(err, os.Stdout, os.Stderr, helpPath) {
-			os.Exit(1)
-		}
+	exitCode.Store(kernelPkg.ExitCodeErr)
+	appOptions = append(appOptions, application.WithKernelExitHandler(func(code int) {
+		exitCode.Store(int32(code))
+	}))
 
-		fmt.Printf("can not build application: %v\n", err)
-		os.Exit(1)
+	if ker, err = application.NewWithInterfaces(ctx, config, logger, appOptions...); err != nil {
+		return fmt.Errorf("can not build application: %w", err)
 	}
 
 	ker.Run()
+	if code := int(exitCode.Load()); code != kernelPkg.ExitCodeOk {
+		return &applicationExitError{code: code}
+	}
+
+	return ctx.Err()
 }
 
 func (c *Cli) writeHelpForNoModules(err error, helpW io.Writer, errW io.Writer, helpPath []string) bool {

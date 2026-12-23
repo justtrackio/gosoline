@@ -61,7 +61,7 @@ Operate in this repository as the maintainer of the **gosoline** application fra
 ### Core packages (`pkg/`)
 | Package | Purpose |
 |---------|---------|
-| `application/` | Application entry point, lifecycle management |
+| `application/` | Application entry point, lifecycle management, `WithConfigProvider` registration |
 | `cli/` | Command routing, typed flag parsing, help, and application startup; see `pkg/cli/README.md` |
 | `kernel/` | Module orchestration, startup/shutdown sequencing |
 | `cfg/` | Configuration management, AppId, macro interpolation |
