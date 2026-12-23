@@ -317,6 +317,53 @@ A shutdown ends an ongoing wait early. Kafka then still processes the record if 
 because that record is committed either way (see the offset gap invariant in `processRecordWorkUnits`); Kinesis leaves
 the record for redelivery.
 
+### Kafka group types
+
+`stream.input.<name>.group_type` selects how a Kafka input joins its group. It defaults to `classic`.
+
+| Value | Kafka feature | Delivery |
+|-------|---------------|----------|
+| `classic` | Consumer group, classic rebalance protocol | Each partition has one consumer; offsets are committed per batch. |
+| `consumer` | Consumer group, KIP-848 protocol (Kafka 4.0+) | As `classic`, but the broker assigns partitions, so rebalances do not stop the whole group. |
+| `share` | Share group, KIP-932 (Kafka 4.2+ with share groups enabled) | Many consumers read the same partition; every record is acknowledged on its own. |
+
+With `consumer`, the broker owns the session timeout and heartbeat interval (`group.consumer.*` broker configs), so
+`session_timeout` and `heartbeat_interval` have no effect, and the first balancer has to be `cooperative-sticky`,
+`sticky` or `range`. franz-go recommends Kafka 4.3+ and falls back to the classic protocol on a broker without KIP-848
+support. A group can switch between `classic` and `consumer` while it keeps its `group_id` and committed offsets, as
+long as the broker's `group.consumer.migration.policy` allows it.
+
+`share` suits a work queue that needs more consumers than the topic has partitions. Each record is locked for the
+consumer that fetched it until it is acknowledged:
+
+- The consumer accepts successful records and pauses before releasing failed records. The pause stops the whole
+  consumer, and the failed records stay locked to it so other members cannot take them. The pause starts at
+  `redelivery_backoff` (default `1s`) and doubles for each delivery after the first, using the highest failed
+  delivery count in the batch. The cap is `redelivery_backoff_max` (default `10s`). Set `redelivery_backoff`
+  to `0` to disable the pause. The broker archives a record that fails its final allowed delivery under
+  `group.share.delivery.count.limit` (default 5); the consumer does not know that limit, so it pauses before that
+  release too.
+  Records a shutdown kept from being processed are released. Kafka owns these retries, so a single-record consumer
+  skips its configured retry handler, as for SQS; drain an existing retry queue before switching an input to `share`.
+  Kafka can only redeliver a whole record, so an aggregate is released as a whole if any of its messages fails:
+  `aggregate_message_mode` always acts as `atLeastOnce`, and the successful messages run again.
+- A batch consumer acknowledges a record once it enters the batch buffer, as with consumer groups. Kafka accepts it at
+  that point; a failed batch goes to the batch retry handler, and a crash before the batch ran loses its records.
+- Records are processed without any ordering, across and within partitions. `processing_mode: ordered` and
+  `consume_delay` are rejected.
+- Lock expiry acts like a release, so callbacks must be idempotent. The lock starts when the broker acquires the
+  record for the fetch. Keep ⌈`max_poll_records` ÷ `runner_count`⌉ × worst-case callback duration + the acknowledgement
+  flush wait (`grace_time`) + `redelivery_backoff_max` well below the group's `share.record.lock.duration.ms` (broker default
+  `group.share.record.lock.duration.ms`, 30s).
+  The consumer cuts the pause short before the earliest lock deadline among failed records.
+  Each fetch locks at most `max_poll_records`
+  records to keep records from waiting, locked, in the client buffer, and only runs while a poll waits up to
+  `idle_wait_time`.
+- Share groups have no transactions or exactly-once delivery, and a share group can not take over the `group_id` of a
+  consumer group: pick a new `group_id` when switching an input to `share`.
+- The broker decides where a new share group starts reading (group config `share.auto.offset.reset`, default
+  `latest`); `start_offset`, `fetch_isolation_level`, the balancers and the rebalance settings do not apply.
+
 ### Shutdown draining
 
 There are two kinds of grace time and they belong to different layers:
@@ -337,9 +384,9 @@ Inputs never run a processing timer of their own. The consumer publishes its dra
 driven by something other than a `stream.Consumer` receives no drain context and propagates cancellation immediately, so
 that caller keeps full control over its own shutdown.
 
-Kafka and Kinesis both commit every record that was handed to the callback, even when the callback returned `ack=false`.
-Redelivery is owned by the consumer retry queue, so running these inputs with `retry.enabled: false` drops failed
-records. Kinesis stops admitting records from an already fetched batch as soon as shutdown starts and advances the shard
+Kafka consumer groups and Kinesis both commit every record that was handed to the callback, even when the callback
+returned `ack=false`. Redelivery is owned by the consumer retry queue, so running these inputs with `retry.enabled: false`
+drops failed records. A Kafka share group releases a failed record instead, see Kafka group types. Kinesis stops admitting records from an already fetched batch as soon as shutdown starts and advances the shard
 checkpoint only through the contiguous handled prefix.
 
 SQS inputs acknowledge each successfully processed message individually by default. Set
