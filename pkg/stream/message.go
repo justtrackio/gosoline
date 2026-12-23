@@ -3,12 +3,14 @@ package stream
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"strconv"
 	"unicode/utf8"
 
 	"github.com/justtrackio/gosoline/pkg/encoding/base64"
 	"github.com/justtrackio/gosoline/pkg/encoding/json"
 	"github.com/justtrackio/gosoline/pkg/funk"
+	"github.com/justtrackio/gosoline/pkg/mdl"
 )
 
 const (
@@ -58,22 +60,35 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes marked bodies and removes the envelope's Base64 marker.
 func (m *Message) UnmarshalJSON(data []byte) error {
-	var msg messageEnvelope
+	// Preserve omitted fields without letting a failed decode change the receiver.
+	var msg struct {
+		Attributes map[string]string `json:"attributes"`
+		Body       *string           `json:"body"`
+	}
+	msg.Attributes = maps.Clone(m.Attributes)
+	delete(msg.Attributes, AttributeBodyBase64)
+
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return err
 	}
 
-	if msg.Attributes[AttributeBodyBase64] == "true" {
-		body, err := base64.DecodeString(msg.Body)
+	if marker, marked := msg.Attributes[AttributeBodyBase64]; marked {
+		if marker != "true" {
+			return fmt.Errorf(`invalid %s marker: expected "true"`, AttributeBodyBase64)
+		}
+
+		// A marked null represents a nil byte slice, even on a reused message.
+		body, err := base64.DecodeString(mdl.Unbox(msg.Body, ""))
 		if err != nil {
 			return fmt.Errorf("decode base64 message body: %w", err)
 		}
 
-		msg.Body = string(body)
+		m.Body = string(body)
 		delete(msg.Attributes, AttributeBodyBase64)
+	} else if msg.Body != nil {
+		m.Body = *msg.Body
 	}
-
-	*m = Message(msg)
+	m.Attributes = msg.Attributes
 
 	return nil
 }
