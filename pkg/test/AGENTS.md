@@ -68,6 +68,14 @@ journal in golden tests. `Address()` remains the base URL for application reques
 | `matcher/` | Testify mock argument matching for `context.Context`. |
 | `suite/` | Application and integration test suites, fixtures, and lifecycle hooks. |
 
+### Custom test components
+
+Implement `env.ComponentFactory` and register it in `init()` with
+`env.RegisterComponentFactory("myservice", factory)`. Configure an instance under
+`test.components.myservice.default` or through `suite.WithComponent`.
+Use `Container.Address(bindingName)` in the factory to resolve a published
+port. Access the component in the suite with `s.Env().Component("myservice", "default")`.
+
 ## Tips
 - Keep helper APIs backward compatible—every package imports `pkg/test`.
 - Avoid leaking goroutines from env helpers; always shut down containers in `TearDownSuite`.
