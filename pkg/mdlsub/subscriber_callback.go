@@ -165,7 +165,7 @@ func (s *SubscriberCallback) Consume(ctx context.Context, input any, attributes 
 		return false, err
 	}
 
-	if model, err = transformer.transform(ctx, input); err != nil {
+	if model, err = transformer.transform(ctx, input, spec.CrudType); err != nil {
 		if IsDelayOpError(err) || exec.IsRequestCanceled(err) {
 			logger.Info(
 				ctx,

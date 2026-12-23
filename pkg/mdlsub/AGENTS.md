@@ -64,4 +64,5 @@ mdlsub:
 - `PublisherSettings` embeds `mdl.ModelId` — access model fields directly (`settings.Name`, `settings.Application`), not via `settings.ModelId.*`.
 - Rely on `mdl.ModelId` for naming; the config postprocessor wires transport identity from ModelId fields automatically.
 - Keep transformers stateless and idempotent to simplify retries.
+- Implement `TypedDeleteTransformer` when deletes only need the output key and can skip lookups. Other transformers use `Transform` for every operation.
 - Update fixture helpers when adding outputs so integration suites can preload state.

@@ -27,7 +27,7 @@ func (m ModelDb) GetId() any {
 type ModelTransformer interface {
 	getInput() any
 	GetModel() (any, error)
-	transform(ctx context.Context, inp any) (out Model, err error)
+	transform(ctx context.Context, inp any, op string) (out Model, err error)
 	getSchemaSettings() (*stream.SchemaSettings, error)
 }
 
@@ -38,6 +38,18 @@ type ModelTransformer interface {
 type TypedTransformer[I any, M Model] interface {
 	// Transform converts the input into an output model. If Transform returns nil as the output, we don't persist the value.
 	Transform(ctx context.Context, inp I) (out *M, err error)
+}
+
+// TypedDeleteTransformer optionally handles deletes separately from Transform.
+// Transformers that don't implement it use Transform for all operations.
+//
+//go:generate go run github.com/vektra/mockery/v2 --name TypedDeleteTransformer
+type TypedDeleteTransformer[I any, M Model] interface {
+	TypedTransformer[I, M]
+	// TransformDelete must populate all keys required by the output. Returning nil skips the delete.
+	// You must only return nil if the operation persisting the entity also returned nil, otherwise
+	// you leak stale data.
+	TransformDelete(ctx context.Context, inp I) (out *M, err error)
 }
 
 type untypedTransformer[I any, M Model] struct {
@@ -60,9 +72,16 @@ func (u untypedTransformer[I, M]) getSchemaSettings() (*stream.SchemaSettings, e
 	return nil, nil
 }
 
-func (u untypedTransformer[I, M]) transform(ctx context.Context, inp any) (out Model, err error) {
+func (u untypedTransformer[I, M]) transform(ctx context.Context, inp any, op string) (out Model, err error) {
 	input := inp.(*I)
-	output, err := u.transformer.Transform(ctx, *input)
+	transform := u.transformer.Transform
+	if op == TypeDelete {
+		if deleteTransformer, ok := u.transformer.(TypedDeleteTransformer[I, M]); ok {
+			transform = deleteTransformer.TransformDelete
+		}
+	}
+
+	output, err := transform(ctx, *input)
 	if err != nil || output == nil {
 		return nil, err
 	}

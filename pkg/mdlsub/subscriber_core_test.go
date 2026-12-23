@@ -6,6 +6,7 @@ import (
 	"github.com/justtrackio/gosoline/pkg/mdl"
 	"github.com/justtrackio/gosoline/pkg/mdlsub"
 	"github.com/justtrackio/gosoline/pkg/mdlsub/mocks"
+	"github.com/justtrackio/gosoline/pkg/test/matcher"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -29,6 +30,43 @@ func (s *SubscriberCoreTestSuite) SetupTest() {
 			"group":   "mdlsub",
 		},
 		DomainPattern: "{app.tags.project}.{app.tags.family}.{app.tags.group}",
+	}
+}
+
+func (s *SubscriberCoreTestSuite) TestTransform_SelectsByOperation() {
+	input := TestInput{Id: 42}
+	model := TestModel{Id: 42}
+	legacy := mocks.NewTypedTransformer[TestInput, TestModel](s.T())
+	legacy.EXPECT().Transform(matcher.Context, input).Return(&model, nil).Once()
+	transformer := mocks.NewTypedDeleteTransformer[TestInput, TestModel](s.T())
+	transformer.EXPECT().Transform(matcher.Context, input).Return(&model, nil).Twice()
+	transformer.EXPECT().TransformDelete(matcher.Context, input).Return(nil, nil).Once()
+
+	core := mdlsub.NewSubscriberCoreWithInterfaces(mdlsub.ModelTransformers{
+		s.modelId.String(): {
+			1: mdlsub.EraseTransformerTypes(legacy),
+			2: mdlsub.EraseTransformerTypes(transformer),
+		},
+	}, nil)
+
+	for _, tc := range []struct {
+		version int
+		op      string
+		want    mdlsub.Model
+	}{
+		{1, mdlsub.TypeDelete, model},
+		{2, mdlsub.TypeCreate, model},
+		{2, mdlsub.TypeUpdate, model},
+		{2, mdlsub.TypeDelete, nil},
+	} {
+		spec := &mdlsub.ModelSpecification{
+			ModelId:  s.modelId.String(),
+			Version:  tc.version,
+			CrudType: tc.op,
+		}
+		result, err := core.Transform(s.T().Context(), spec, &input)
+		s.Require().NoError(err, "%s", spec)
+		s.Equal(tc.want, result, "%s", spec)
 	}
 }
 

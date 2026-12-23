@@ -2,12 +2,14 @@ package mdlsub_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	logMocks "github.com/justtrackio/gosoline/pkg/log/mocks"
 	"github.com/justtrackio/gosoline/pkg/mdl"
 	"github.com/justtrackio/gosoline/pkg/mdlsub"
 	"github.com/justtrackio/gosoline/pkg/mdlsub/mocks"
+	"github.com/justtrackio/gosoline/pkg/test/matcher"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
@@ -82,6 +84,37 @@ func (s *SubscriberCallbackTestSuite) TestConsume_Success() {
 
 	s.NoError(err)
 	s.True(ack)
+}
+
+func (s *SubscriberCallbackTestSuite) TestConsume_Delete() {
+	input := TestInput{Id: 42}
+	s.attributes[mdlsub.AttributeType] = mdlsub.TypeDelete
+	spec := &mdlsub.ModelSpecification{
+		ModelId:  s.modelId.String(),
+		CrudType: mdlsub.TypeDelete,
+		Version:  1,
+	}
+
+	transformer := mocks.NewTypedDeleteTransformer[TestInput, TestModel](s.T())
+	s.core.EXPECT().GetTransformer(spec).Return(mdlsub.EraseTransformerTypes(transformer), nil).Times(3)
+
+	transformer.EXPECT().TransformDelete(matcher.Context, input).Return(&TestModel{Id: 42}, nil).Once()
+	s.core.EXPECT().GetOutput(spec).Return(s.output, nil).Once()
+	s.output.EXPECT().Persist(matcher.Context, TestModel{Id: 42}, mdlsub.TypeDelete).Return(nil).Once()
+	ack, err := s.callback.Consume(s.T().Context(), &input, s.attributes)
+	s.NoError(err)
+	s.True(ack)
+
+	transformer.EXPECT().TransformDelete(matcher.Context, input).Return(nil, nil).Once()
+	ack, err = s.callback.Consume(s.T().Context(), &input, s.attributes)
+	s.NoError(err)
+	s.True(ack)
+
+	deleteErr := errors.New("missing key")
+	transformer.EXPECT().TransformDelete(matcher.Context, input).Return(nil, deleteErr).Once()
+	ack, err = s.callback.Consume(s.T().Context(), &input, s.attributes)
+	s.ErrorIs(err, deleteErr)
+	s.False(ack)
 }
 
 func (s *SubscriberCallbackTestSuite) TestConsume_UnknownModelId() {
