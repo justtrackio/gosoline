@@ -36,9 +36,10 @@ type producerDaemonAggregator struct {
 	expectedCompressionRatio float32
 }
 
+// AggregateFlush holds a completed aggregate or a single raw message for outputs without aggregation.
 type AggregateFlush struct {
 	Attributes   map[string]string
-	Body         string
+	Body         []byte
 	MessageCount int
 }
 
@@ -172,8 +173,6 @@ func (a *producerDaemonAggregator) reset() error {
 			return fmt.Errorf("unhandled compression type: %s", a.compression)
 		}
 	} else {
-		// re-use the buffer, we take care that we read its contents and convert it to a string (thereby copying it)
-		// before we reset the aggregator, otherwise we will in the next step start to overwrite the data we already wrote
 		a.buffer.Reset()
 
 		switch a.compression {
@@ -220,11 +219,12 @@ func (a *producerDaemonAggregator) Flush() ([]AggregateFlush, error) {
 	}
 
 	messageCount := a.messageCount
-	var body string
+	var body []byte
 	if a.encodeBase64 {
-		body = base64.EncodeToString(a.buffer.Bytes())
+		body = base64.Encode(a.buffer.Bytes())
 	} else {
-		body = a.buffer.String()
+		// reset reuses the buffer while this flush may still be queued.
+		body = bytes.Clone(a.buffer.Bytes())
 	}
 
 	// only update the expectation if we have some user data, if there are no messages in the aggregate, the ticker triggered,

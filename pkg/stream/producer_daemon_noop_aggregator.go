@@ -1,8 +1,6 @@
 package stream
 
-import (
-	"context"
-)
+import "context"
 
 // producerDaemonNoopAggregator creates a single message aggregate
 type producerDaemonNoopAggregator struct{}
@@ -12,9 +10,6 @@ func NewProducerDaemonNoopAggregator() ProducerDaemonAggregator {
 }
 
 func (a *producerDaemonNoopAggregator) Write(_ context.Context, msg *Message) ([]AggregateFlush, error) {
-	// we do not json marshal the whole message here like we do in the non-noop aggregator.
-	// instead we just forward the raw body and attributes of the message
-	// because the body might have already been encoded by some external encoder and json marshaling it would then possibly break it
 	return []AggregateFlush{
 		{
 			Attributes:   msg.Attributes,

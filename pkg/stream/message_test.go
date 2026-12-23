@@ -2,7 +2,6 @@ package stream_test
 
 import (
 	"context"
-	"encoding/base64"
 	"maps"
 	"testing"
 	"time"
@@ -66,27 +65,14 @@ func TestMessageAggregateRoundTrip(t *testing.T) {
 }
 
 func TestMessageWireFormat(t *testing.T) {
-	message := stream.Message{Body: "hello", Attributes: map[string]string{"foo": "bar"}}
+	message := stream.NewMessage("hello", map[string]string{"foo": "bar"})
 	wire, err := message.MarshalToString()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"attributes":{"foo":"bar"},"body":"hello"}`, wire)
 
-	// A pre-transition reader sees the same body and attributes on the wire.
-	type legacyMessage struct {
-		Attributes map[string]string `json:"attributes"`
-		Body       string            `json:"body"`
-	}
-
-	var legacy legacyMessage
-	require.NoError(t, json.Unmarshal([]byte(wire), &legacy))
-	require.Equal(t, message.Body, legacy.Body)
-	require.Equal(t, message.Attributes, legacy.Attributes)
-
 	var received stream.Message
 	require.NoError(t, received.UnmarshalFromString(wire))
-	require.Equal(t, message, received)
-	require.NoError(t, received.UnmarshalFromString(`{"attributes":{"foo":"bar"},"body":"hello"}`))
-	require.Equal(t, message, received)
+	require.Equal(t, *message, received)
 
 	for _, invalid := range []string{
 		`{"attributes":{"number":42},"body":"hello"}`,
@@ -95,20 +81,23 @@ func TestMessageWireFormat(t *testing.T) {
 		`{"attributes":{},"body":true}`,
 		`{"attributes":{"goso.body.base64":"true"},"body":"invalid!"}`,
 		`{"attributes":{"goso.body.base64":"false"},"body":"hello"}`,
+		`{"attributes":{"goso.body.base64":"false"},"body":null}`,
+		`{"attributes":{"goso.body.base64":"false"}}`,
 	} {
 		require.Error(t, received.UnmarshalFromString(invalid))
+		require.Equal(t, *message, received)
 	}
 }
 
 func TestMessageBinaryBodyWireFormat(t *testing.T) {
 	message := stream.Message{
 		Attributes: map[string]string{stream.AttributeEncoding: stream.EncodingAvro.String()},
-		Body:       "\xff\x80",
+		Body:       []byte{0xff, 0x80},
 	}
 	wire, err := message.MarshalToBytes()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"attributes":{"encoding":"application/avro","goso.body.base64":"true"},"body":"/4A="}`, string(wire))
-	require.Equal(t, "\xff\x80", message.Body)
+	require.Equal(t, []byte{0xff, 0x80}, message.Body)
 	require.NotContains(t, message.Attributes, stream.AttributeBodyBase64)
 
 	var restored stream.Message
@@ -117,20 +106,21 @@ func TestMessageBinaryBodyWireFormat(t *testing.T) {
 }
 
 func TestMessageEscapesCharactersExcludedBySqs(t *testing.T) {
-	message := stream.Message{Body: "a\ufffe\uffffb"}
+	message := stream.NewMessage("a\ufffe\uffffb", map[string]string{"text": "a\ufffe\uffffb"})
 	wire, err := message.MarshalToString()
 	require.NoError(t, err)
+	require.Contains(t, wire, `"text":"a\ufffe\uffffb"`)
 	require.Contains(t, wire, `"body":"a\ufffe\uffffb"`)
 	require.NotContains(t, wire, stream.AttributeBodyBase64)
 
 	restored, err := stream.MessageUnmarshaller(&wire)
 	require.NoError(t, err)
-	require.Equal(t, message, *restored)
+	require.Equal(t, message, restored)
 }
 
 func TestMessageBodyRoundTrip(t *testing.T) {
 	for _, attributes := range []map[string]string{nil, {stream.AttributeEncoding: stream.EncodingAvro.String()}} {
-		message := stream.Message{Body: "hello\x00世界", Attributes: attributes}
+		message := stream.Message{Body: []byte("hello\x00世界\xff\xfe"), Attributes: attributes}
 		before := maps.Clone(attributes)
 
 		for range 2 {
@@ -138,12 +128,18 @@ func TestMessageBodyRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			var envelope stream.Message
 			require.NoError(t, json.Unmarshal(wire, &envelope))
-			require.Equal(t, message, envelope)
+			require.Equal(t, message.Body, envelope.Body)
+			require.Len(t, envelope.Attributes, len(attributes))
+
+			for key, value := range attributes {
+				require.Equal(t, value, envelope.Attributes[key])
+			}
+
 			require.Equal(t, before, message.Attributes)
 
 			var restored stream.Message
 			require.NoError(t, restored.UnmarshalFromBytes(wire))
-			require.Equal(t, message, restored)
+			require.Equal(t, envelope, restored)
 		}
 	}
 }
@@ -158,7 +154,7 @@ func TestMessageAlreadyBase64Encoded(t *testing.T) {
 
 		restored, err := stream.MessageUnmarshaller(&wire)
 		require.NoError(t, err)
-		require.Equal(t, "\xff\x80", restored.Body)
+		require.Equal(t, []byte{0xff, 0x80}, restored.Body)
 		require.Equal(t, attributes, restored.Attributes)
 	}
 }
@@ -166,12 +162,13 @@ func TestMessageAlreadyBase64Encoded(t *testing.T) {
 func TestMessageReservesBase64Attribute(t *testing.T) {
 	var restored stream.Message
 	require.NoError(t, restored.UnmarshalFromString(`{"attributes":{"goso.body.base64":"true","encoding":"application/json"},"body":"aGVsbG8="}`))
-	require.Equal(t, "hello", restored.Body)
+	require.Equal(t, []byte("hello"), restored.Body)
 	require.NotContains(t, restored.Attributes, stream.AttributeBodyBase64)
 
 	wire, err := restored.MarshalToString()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"attributes":{"encoding":"application/json"},"body":"hello"}`, wire)
+	require.NotContains(t, restored.Attributes, stream.AttributeBodyBase64)
 }
 
 func TestMessageLegacyBodies(t *testing.T) {
@@ -181,7 +178,7 @@ func TestMessageLegacyBodies(t *testing.T) {
 			require.NoError(t, err)
 			var message stream.Message
 			require.NoError(t, message.UnmarshalFromBytes(wire))
-			require.Equal(t, body, message.Body)
+			require.Equal(t, []byte(body), message.Body)
 			require.Equal(t, "application/json", message.Attributes[stream.AttributeEncoding])
 		})
 	}
@@ -196,7 +193,7 @@ func TestMessageReadsBase64Bodies(t *testing.T) {
 		require.NoError(t, err)
 		var received stream.Message
 		require.NoError(t, received.UnmarshalFromBytes(wire))
-		require.Equal(t, string(body), received.Body)
+		require.Equal(t, body, received.Body)
 		require.Equal(t, map[string]string{"encoding": "application/avro"}, received.Attributes)
 	}
 }
@@ -204,55 +201,56 @@ func TestMessageReadsBase64Bodies(t *testing.T) {
 func TestMessageMixedAggregateFormats(t *testing.T) {
 	var messages []*stream.Message
 	require.NoError(t, json.Unmarshal([]byte(`[{"attributes":{},"body":"aGVsbG8="},{"attributes":{"goso.body.base64":"true"},"body":"AP8="}]`), &messages))
-	require.Equal(t, "aGVsbG8=", messages[0].Body)
-	require.Equal(t, string([]byte{0, 0xff}), messages[1].Body)
+	require.Equal(t, []byte("aGVsbG8="), messages[0].Body)
+	require.Equal(t, []byte{0, 0xff}, messages[1].Body)
 	require.NotContains(t, messages[1].Attributes, stream.AttributeBodyBase64)
 }
 
-func TestMessageEncodingSurvivesEnvelopeMigration(t *testing.T) {
-	for _, compression := range []stream.CompressionType{stream.CompressionNone, stream.CompressionGZip} {
-		t.Run(compression.String(), func(t *testing.T) {
-			encoder := stream.NewMessageEncoder(&stream.MessageEncoderSettings{
-				Encoding:    stream.EncodingJson,
-				Compression: compression,
-			})
-			model := map[string]string{"foo": "bar"}
-			message, err := encoder.Encode(t.Context(), model)
-			require.NoError(t, err)
+func TestMessageGzipBodyIsNotEncodedTwice(t *testing.T) {
+	encoder := stream.NewMessageEncoder(&stream.MessageEncoderSettings{
+		Encoding:    stream.EncodingJson,
+		Compression: stream.CompressionGZip,
+	})
+	model := map[string]string{"foo": "bar"}
+	message, err := encoder.Encode(t.Context(), model)
+	require.NoError(t, err)
 
-			legacy, err := message.MarshalToBytes()
-			require.NoError(t, err)
-			attributes := maps.Clone(message.Attributes)
-			attributes[stream.AttributeBodyBase64] = "true"
-			marked, err := json.Marshal(map[string]any{"attributes": attributes, "body": base64.StdEncoding.EncodeToString([]byte(message.Body))})
-			require.NoError(t, err)
+	wire, err := message.MarshalToString()
+	require.NoError(t, err)
+	require.NotContains(t, wire, stream.AttributeBodyBase64)
 
-			for _, wire := range [][]byte{legacy, marked} {
-				var received stream.Message
-				require.NoError(t, received.UnmarshalFromBytes(wire))
-				require.Equal(t, message, &received)
-				var restored map[string]string
-				_, _, err = encoder.Decode(t.Context(), &received, &restored)
-				require.NoError(t, err)
-				require.Equal(t, model, restored)
-			}
-		})
+	var received stream.Message
+	require.NoError(t, received.UnmarshalFromString(wire))
+	require.Equal(t, stream.CompressionGZip.String(), received.Attributes[stream.AttributeCompression])
+
+	var restored map[string]string
+	_, _, err = encoder.Decode(t.Context(), &received, &restored)
+	require.NoError(t, err)
+	require.Equal(t, model, restored)
+}
+
+func TestMessageUnmarshalClearsMissingAndNullBodies(t *testing.T) {
+	for _, wire := range []string{
+		`{}`,
+		`null`,
+		`{"body":null}`,
+		`{"attributes":{"goso.body.base64":"true"}}`,
+		`{"attributes":{"goso.body.base64":"true"},"body":null}`,
+	} {
+		message := stream.NewMessage("hello", map[string]string{"foo": "bar"})
+		require.NoError(t, message.UnmarshalFromString(wire))
+		require.Nil(t, message.Body)
+		require.Equal(t, map[string]string{"foo": "bar"}, message.Attributes)
 	}
 }
 
-func TestMessageUnmarshalPreservesExistingFields(t *testing.T) {
-	message := stream.Message{Body: "hello", Attributes: map[string]string{"foo": "bar"}}
-	for _, wire := range []string{`{}`, `null`, `{"body":null}`} {
-		require.NoError(t, message.UnmarshalFromString(wire))
-		require.Equal(t, "hello", message.Body)
-		require.Equal(t, map[string]string{"foo": "bar"}, message.Attributes)
+func TestMessageNilAndEmptyBodies(t *testing.T) {
+	for _, body := range [][]byte{nil, {}} {
+		message := stream.Message{Body: body, Attributes: map[string]string{}}
+		wire, err := message.MarshalToBytes()
+		require.NoError(t, err)
+		var restored stream.Message
+		require.NoError(t, restored.UnmarshalFromBytes(wire))
+		require.Equal(t, message, restored)
 	}
-
-	require.Error(t, message.UnmarshalFromString(`{"attributes":{"goso.body.base64":"true"},"body":"invalid!"}`))
-	require.Equal(t, "hello", message.Body)
-	require.Equal(t, map[string]string{"foo": "bar"}, message.Attributes)
-
-	require.NoError(t, message.UnmarshalFromString(`{"attributes":{"goso.body.base64":"true"},"body":null}`))
-	require.Empty(t, message.Body)
-	require.NotContains(t, message.Attributes, stream.AttributeBodyBase64)
 }

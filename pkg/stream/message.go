@@ -10,7 +10,6 @@ import (
 	"github.com/justtrackio/gosoline/pkg/encoding/base64"
 	"github.com/justtrackio/gosoline/pkg/encoding/json"
 	"github.com/justtrackio/gosoline/pkg/funk"
-	"github.com/justtrackio/gosoline/pkg/mdl"
 )
 
 const (
@@ -22,27 +21,38 @@ const (
 )
 
 type Message struct {
-	Attributes map[string]string `json:"attributes"`
-	Body       string            `json:"body"`
+	Attributes map[string]string
+	Body       []byte
 }
 
-// messageEnvelope has the same fields as Message without its JSON methods.
-type messageEnvelope Message
+// messageEnvelope is used to encode and decode messages as JSON.
+type messageEnvelope struct {
+	Attributes map[string]string `json:"attributes"`
+	Body       *string           `json:"body"`
+}
 
 func (m *Message) GetAttributes() map[string]string {
 	return m.Attributes
 }
 
-// MarshalJSON preserves pre-encoded bodies and encodes raw binary bodies without changing the message.
+// MarshalJSON preserves pre-encoded bodies and Base64-encodes non-UTF-8 bodies.
 func (m Message) MarshalJSON() ([]byte, error) {
-	if m.Attributes[AttributeBodyBase64] != "true" && !utf8.ValidString(m.Body) {
-		m.Body = base64.EncodeToString([]byte(m.Body))
+	if m.Attributes[AttributeBodyBase64] != "true" && !utf8.Valid(m.Body) {
+		m.Body = base64.Encode(m.Body)
 		m.Attributes = funk.MergeMaps(m.Attributes, map[string]string{
 			AttributeBodyBase64: strconv.FormatBool(true),
 		})
 	}
 
-	data, err := json.Marshal(messageEnvelope(m))
+	msg := messageEnvelope{
+		Attributes: m.Attributes,
+	}
+
+	if m.Body != nil {
+		msg.Body = new(string(m.Body))
+	}
+
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -60,11 +70,8 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes marked bodies and removes the envelope's Base64 marker.
 func (m *Message) UnmarshalJSON(data []byte) error {
-	// Preserve omitted fields without letting a failed decode change the receiver.
-	var msg struct {
-		Attributes map[string]string `json:"attributes"`
-		Body       *string           `json:"body"`
-	}
+	// Decode into a copy so a failed decode cannot change the receiver's attributes.
+	var msg messageEnvelope
 	msg.Attributes = maps.Clone(m.Attributes)
 	delete(msg.Attributes, AttributeBodyBase64)
 
@@ -72,21 +79,24 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if marker, marked := msg.Attributes[AttributeBodyBase64]; marked {
-		if marker != "true" {
-			return fmt.Errorf(`invalid %s marker: expected "true"`, AttributeBodyBase64)
-		}
+	marker, marked := msg.Attributes[AttributeBodyBase64]
+	if marked && marker != "true" {
+		return fmt.Errorf(`invalid %s marker: expected "true"`, AttributeBodyBase64)
+	}
+	delete(msg.Attributes, AttributeBodyBase64)
 
-		// A marked null represents a nil byte slice, even on a reused message.
-		body, err := base64.DecodeString(mdl.Unbox(msg.Body, ""))
+	switch {
+	case msg.Body == nil:
+		m.Body = nil
+	case marked:
+		body, err := base64.DecodeString(*msg.Body)
 		if err != nil {
 			return fmt.Errorf("decode base64 message body: %w", err)
 		}
 
-		m.Body = string(body)
-		delete(msg.Attributes, AttributeBodyBase64)
-	} else if msg.Body != nil {
-		m.Body = *msg.Body
+		m.Body = body
+	default:
+		m.Body = []byte(*msg.Body)
 	}
 	m.Attributes = msg.Attributes
 

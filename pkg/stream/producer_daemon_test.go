@@ -16,6 +16,7 @@ import (
 	streamMocks "github.com/justtrackio/gosoline/pkg/stream/mocks"
 	"github.com/justtrackio/gosoline/pkg/test/matcher"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -138,17 +139,17 @@ func (s *ProducerDaemonTestSuite) TestWriteBatch() {
 	s.SetupDaemon(log.PriorityInfo, 2, 1, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
-		&stream.Message{Body: "3"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
+		&stream.Message{Body: []byte("3")},
 	}
 
 	expected1 := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 	expected2 := []stream.WritableMessage{
-		&stream.Message{Body: "3"},
+		&stream.Message{Body: []byte("3")},
 	}
 	s.expectMessage(expected1)
 	s.expectMessage(expected2)
@@ -165,16 +166,16 @@ func (s *ProducerDaemonTestSuite) TestWriteBatchOnClose() {
 	s.SetupDaemon(log.PriorityInfo, 3, 1, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 
 	err := s.daemon.Write(s.T().Context(), messages)
 	s.NoError(err, "there should be no error on write")
 
 	expected1 := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 	s.expectMessage(expected1)
 
@@ -187,16 +188,16 @@ func (s *ProducerDaemonTestSuite) TestWriteBatchOnTick() {
 	s.SetupDaemon(log.PriorityInfo, 3, 1, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 
 	err := s.daemon.Write(s.T().Context(), messages)
 	s.NoError(err, "there should be no error on write")
 
 	expected1 := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 	s.expectMessage(expected1)
 
@@ -211,14 +212,14 @@ func (s *ProducerDaemonTestSuite) TestWriteBatchOnTickAfterWrite() {
 	s.SetupDaemon(log.PriorityInfo, 2, 1, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
-		&stream.Message{Body: "3"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
+		&stream.Message{Body: []byte("3")},
 	}
 
 	expected1 := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 	s.expectMessage(expected1)
 
@@ -226,7 +227,7 @@ func (s *ProducerDaemonTestSuite) TestWriteBatchOnTickAfterWrite() {
 	s.NoError(err, "there should be no error on write")
 
 	expected2 := []stream.WritableMessage{
-		&stream.Message{Body: "3"},
+		&stream.Message{Body: []byte("3")},
 	}
 	s.expectMessage(expected2)
 
@@ -241,9 +242,9 @@ func (s *ProducerDaemonTestSuite) TestWriteAggregate() {
 	s.SetupDaemon(log.PriorityInfo, 2, 3, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
-		&stream.Message{Body: "3"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
+		&stream.Message{Body: []byte("3")},
 	}
 
 	aggregateMessage, err := stream.MarshalJsonMessage(messages, map[string]string{
@@ -267,8 +268,8 @@ func (s *ProducerDaemonTestSuite) TestWriteAfterClose() {
 	s.SetupDaemon(log.PriorityWarn, 1, 2, time.Hour)
 
 	messages := []stream.WritableMessage{
-		&stream.Message{Body: "1"},
-		&stream.Message{Body: "2"},
+		&stream.Message{Body: []byte("1")},
+		&stream.Message{Body: []byte("2")},
 	}
 
 	err := s.stop()
@@ -276,6 +277,54 @@ func (s *ProducerDaemonTestSuite) TestWriteAfterClose() {
 
 	err = s.daemon.Write(s.T().Context(), messages)
 	s.EqualError(err, "can't write messages as the producer daemon testDaemon is not running")
+}
+
+func TestProducerDaemonPreservesKafkaBodies(t *testing.T) {
+	t.Run("default aggregation size", func(t *testing.T) {
+		testProducerDaemonPreservesKafkaBodies(t, 1)
+	})
+	t.Run("noop aggregator", func(t *testing.T) {
+		testProducerDaemonPreservesKafkaBodies(t, 3)
+	})
+}
+
+func testProducerDaemonPreservesKafkaBodies(t *testing.T, aggregationSize int) {
+	settings := stream.ProducerDaemonSettings{
+		AggregationSize: aggregationSize,
+		BatchSize:       4,
+		BufferSize:      1,
+	}
+	metric := metricMocks.NewWriter(t)
+	metric.EXPECT().WriteOne(matcher.Context, mock.Anything).Return().Maybe()
+	batcher := stream.NewProducerDaemonBatcherWithoutJsonEncoding(settings)
+	daemon := stream.NewProducerDaemonWithInterfaces(
+		logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t)),
+		metric,
+		stream.NewProducerDaemonNoopAggregator(),
+		batcher,
+		streamMocks.NewOutput(t),
+		clock.NewFakeClock(),
+		"kafka",
+		settings,
+		false,
+	)
+
+	body := []byte{0xff, 0x80}
+	require.NoError(t, daemon.Write(t.Context(), []stream.WritableMessage{
+		&stream.Message{Attributes: map[string]string{stream.AttributeKafkaKey: "key"}, Body: nil},
+		&stream.Message{Body: []byte{}},
+		&stream.Message{Body: body},
+	}))
+	body[0] = 0
+
+	records, err := stream.NewKafkaMessages(batcher.Flush())
+	require.NoError(t, err)
+	require.Len(t, records, 3)
+	require.Equal(t, []byte("key"), records[0].Key)
+	require.Nil(t, records[0].Value)
+	require.Empty(t, records[0].Headers)
+	require.Equal(t, []byte{}, records[1].Value)
+	require.Equal(t, []byte{0xff, 0x80}, records[2].Value)
 }
 
 func TestProducerDaemonTestSuite(t *testing.T) {
