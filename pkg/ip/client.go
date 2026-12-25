@@ -14,6 +14,7 @@ type Client interface {
 }
 
 var clientFactories = map[string]Factory{
-	ProviderIpInfo:   ProvideIpInfoClient,
-	ProviderIfconfig: ProvideIfConfigClient,
+	ProviderIpInfo:      ProvideIpInfoClient,
+	ProviderIfconfig:    ProvideIfConfigClient,
+	ProviderIp2Location: ProvideIp2LocationClient,
 }
