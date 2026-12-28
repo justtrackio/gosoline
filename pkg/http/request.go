@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"io"
 	"net/url"
 	"sync"
@@ -13,12 +14,13 @@ import (
 )
 
 type Request struct {
-	errs           error
-	outputFile     *string
-	queryParams    url.Values
-	restyRequest   *resty.Request
-	url            *url.URL
-	forwardTraceId bool
+	errs              error
+	outputFile        *string
+	responseBodyLimit *int64
+	queryParams       url.Values
+	restyRequest      *resty.Request
+	url               *url.URL
+	forwardTraceId    bool
 }
 
 var r struct {
@@ -33,6 +35,7 @@ func NewRequest(client Client) *Request {
 
 	if r.instance == nil {
 		r.instance = resty.New()
+		installResponseBodyLimit(r.instance)
 	}
 
 	if client == nil {
@@ -152,6 +155,21 @@ func (r *Request) WithMultipartFile(param, fileName string, reader io.Reader) *R
 
 func (r *Request) WithMultipartFormData(params url.Values) *Request {
 	r.restyRequest.SetFormDataFromValues(params)
+
+	return r
+}
+
+// WithResponseBodyLimit overrides the client's in-memory limit in decoded bytes.
+// Zero disables the limit. Oversized responses retain their status and set
+// BodyTruncated instead of returning an error. File downloads are unaffected.
+func (r *Request) WithResponseBodyLimit(limit int64) *Request {
+	if limit < 0 {
+		r.errs = multierror.Append(r.errs, errors.New("response body limit must not be negative"))
+
+		return r
+	}
+
+	r.responseBodyLimit = &limit
 
 	return r
 }
