@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	httpHeaders "github.com/go-http-utils/headers"
-	"github.com/go-resty/resty/v2"
 )
 
 type responseBodyLimitKey struct{}
@@ -27,12 +26,12 @@ type responseBodyTransport struct {
 	http.RoundTripper
 }
 
-func installResponseBodyLimit(client *resty.Client) *http.Transport {
-	base := client.GetClient().Transport
+func installResponseBodyLimit(client *http.Client) *http.Transport {
+	base := client.Transport
 	if wrapped, ok := base.(responseBodyTransport); ok {
 		base = wrapped.RoundTripper
 	} else {
-		client.SetTransport(responseBodyTransport{base})
+		client.Transport = responseBodyTransport{base}
 	}
 	transport, _ := base.(*http.Transport)
 

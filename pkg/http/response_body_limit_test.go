@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/go-resty/resty/v2"
-	"github.com/justtrackio/gosoline/pkg/appctx"
-	"github.com/justtrackio/gosoline/pkg/cfg"
 	"github.com/justtrackio/gosoline/pkg/clock"
 	"github.com/justtrackio/gosoline/pkg/http"
 	logMocks "github.com/justtrackio/gosoline/pkg/log/mocks"
@@ -23,19 +21,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func clientWithResponseBodyLimit(t *testing.T, limit int64) (http.Client, error) {
-	t.Helper()
-	config := cfg.New()
-	require.NoError(t, config.Option(cfg.WithConfigSetting("http_client.default", map[string]any{
-		"response_body_limit": limit,
-		"request_timeout":     time.Second,
-		"retry_count":         0,
-	})))
-	logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
-
-	return http.ProvideHttpClient(appctx.WithContainer(t.Context()), config, logger, "default")
-}
 
 func assertLimitedResponse(t *testing.T, response *http.Response, status int, body string, truncated bool) {
 	t.Helper()
@@ -47,53 +32,42 @@ func assertLimitedResponse(t *testing.T, response *http.Response, status int, bo
 
 func TestClient_ResponseBodyLimit(t *testing.T) {
 	const body = "abcdef"
-	server := httptest.NewServer(netHttp.HandlerFunc(func(w netHttp.ResponseWriter, _ *netHttp.Request) {
+	server := httptest.NewUnstartedServer(netHttp.HandlerFunc(func(w netHttp.ResponseWriter, r *netHttp.Request) {
+		assert.Equal(t, 2, r.ProtoMajor)
 		w.WriteHeader(netHttp.StatusBadRequest)
 		_, err := io.WriteString(w, body)
 		assert.NoError(t, err)
 	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
 	defer server.Close()
 
-	unlimited := getClient(t, 0, time.Second)
-	limited, err := clientWithResponseBodyLimit(t, 4)
-	require.NoError(t, err)
-
+	logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
+	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), resty.NewWithClient(server.Client()), false, time.Second, http.NewNopUrlValidator())
 	for _, tc := range []struct {
 		name      string
-		client    http.Client
-		request   *http.Request
+		limit     int64
 		want      string
 		truncated bool
 	}{
-		{"disabled by default", unlimited, unlimited.NewRequest(), body, false},
-		{"enable on request", unlimited, unlimited.NewRequest().WithResponseBodyLimit(5), "abcde", true},
-		{"below limit", limited, limited.NewRequest().WithResponseBodyLimit(7), body, false},
-		{"exact limit", limited, limited.NewRequest().WithResponseBodyLimit(6), body, false},
-		{"lower limit", limited, limited.NewRequest().WithResponseBodyLimit(2), "ab", true},
-		{"disable on request", limited, limited.NewRequest().WithResponseBodyLimit(0), body, false},
-		{"client limit unchanged", limited, limited.NewRequest(), "abcd", true},
+		{"below limit", 7, body, false},
+		{"exact limit", 6, body, false},
+		{"above limit", 5, "abcde", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response, err := tc.client.Get(t.Context(), tc.request.WithUrl(server.URL))
+			response, err := client.Get(t.Context(), client.NewRequest().WithUrl(server.URL).WithResponseBodyLimit(tc.limit))
 			require.NoError(t, err)
 			assertLimitedResponse(t, response, netHttp.StatusBadRequest, tc.want, tc.truncated)
 		})
 	}
+
+	response, err := client.Get(t.Context(), client.NewRequest().WithUrl(server.URL))
+	require.NoError(t, err)
+	assertLimitedResponse(t, response, netHttp.StatusBadRequest, body, false)
 }
 
 func TestClient_ResponseBodyLimitRejectsNegative(t *testing.T) {
-	_, err := clientWithResponseBodyLimit(t, -1)
-	require.Error(t, err)
-
-	server := httptest.NewServer(netHttp.HandlerFunc(func(netHttp.ResponseWriter, *netHttp.Request) {
-		t.Error("invalid request reached the server")
-	}))
-	defer server.Close()
-
-	client := getClient(t, 0, time.Second)
-	response, err := client.Get(t.Context(), client.NewRequest().WithUrl(server.URL).WithResponseBodyLimit(-1))
-	require.Error(t, err)
-	assert.Nil(t, response)
+	require.Error(t, http.NewRequest(nil).WithResponseBodyLimit(-1).GetError())
 }
 
 func TestClient_ResponseBodyLimitGzip(t *testing.T) {
@@ -126,40 +100,61 @@ func TestClient_ResponseBodyLimitGzip(t *testing.T) {
 	}
 }
 
-func TestClient_ResponseBodyLimitHTTP2(t *testing.T) {
-	server := httptest.NewUnstartedServer(netHttp.HandlerFunc(func(w netHttp.ResponseWriter, r *netHttp.Request) {
-		assert.Equal(t, 2, r.ProtoMajor)
-		_, err := io.WriteString(w, "abcdef")
-		assert.NoError(t, err)
-	}))
-	server.EnableHTTP2 = true
-	server.StartTLS()
-	defer server.Close()
-
-	client := getClient(t, 0, time.Second, http.WithRootCAs(server.Client().Transport.(*netHttp.Transport).TLSClientConfig.RootCAs))
-	response, err := client.Get(t.Context(), client.NewRequest().WithUrl(server.URL).WithResponseBodyLimit(3))
-	require.NoError(t, err)
-	assertLimitedResponse(t, response, netHttp.StatusOK, "abc", true)
+type responseBodySource struct {
+	*strings.Reader
 }
 
-func TestClient_ResponseBodyLimitDefaultTransport(t *testing.T) {
-	server := httptest.NewServer(netHttp.HandlerFunc(func(w netHttp.ResponseWriter, _ *netHttp.Request) {
-		_, err := io.WriteString(w, "abcdef")
-		assert.NoError(t, err)
-	}))
-	defer server.Close()
+func (s responseBodySource) RoundTrip(*netHttp.Request) (*netHttp.Response, error) {
+	return &netHttp.Response{
+		StatusCode:    netHttp.StatusOK,
+		Body:          io.NopCloser(s.Reader),
+		ContentLength: int64(s.Len()),
+	}, nil
+}
 
-	rc := resty.New()
-	rc.GetClient().Transport = nil
+func TestClient_ResponseBodyLimitWrappedResty(t *testing.T) {
+	body := strings.Repeat("x", 4096)
+	for _, name := range []string{"standard", "wrapped"} {
+		t.Run(name, func(t *testing.T) {
+			source := responseBodySource{strings.NewReader(body)}
+			rc := resty.New().SetTransport(source)
+			logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
+			writer := metricMocks.NewWriterMockedAll()
+			validator := http.NewNopUrlValidator()
+			var client http.Client
+			if name == "wrapped" {
+				wrapped := struct{ *resty.Client }{rc}
+				client = http.NewHttpClientWithInterfaces(logger, clock.Provider, writer, wrapped, false, time.Second, validator)
+			} else {
+				client = http.NewHttpClientWithInterfaces(logger, clock.Provider, writer, rc, false, time.Second, validator)
+			}
+
+			response, err := client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test").WithResponseBodyLimit(1000))
+			require.NoError(t, err)
+			assertLimitedResponse(t, response, netHttp.StatusOK, body[:1000], true)
+			assert.Equal(t, 1001, len(body)-source.Len())
+		})
+	}
+}
+
+func TestClient_ResponseBodyLimitUnsupportedTransport(t *testing.T) {
+	source := responseBodySource{strings.NewReader("complete")}
+	// Hide GetClient to simulate an adapter exposing only the original interface.
+	opaque := struct {
+		*resty.Client
+		GetClient struct{}
+	}{Client: resty.New().SetTransport(source)}
 	logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
-	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), rc, false, time.Second, http.NewNopUrlValidator())
-	response, err := client.Get(t.Context(), client.NewRequest().WithUrl(server.URL))
-	require.NoError(t, err)
-	assertLimitedResponse(t, response, netHttp.StatusOK, "abcdef", false)
+	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), opaque, false, time.Second, http.NewNopUrlValidator())
 
-	response, err = client.Get(t.Context(), client.NewRequest().WithUrl(server.URL).WithResponseBodyLimit(3))
+	response, err := client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test").WithResponseBodyLimit(3))
+	require.ErrorContains(t, err, "does not support response body limits")
+	assert.Nil(t, response)
+	assert.Equal(t, len("complete"), source.Len())
+
+	response, err = client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test"))
 	require.NoError(t, err)
-	assertLimitedResponse(t, response, netHttp.StatusOK, "abc", true)
+	assertLimitedResponse(t, response, netHttp.StatusOK, "complete", false)
 }
 
 func TestClient_ResponseBodyLimitProxy(t *testing.T) {
@@ -268,10 +263,9 @@ func TestClient_ResponseBodyLimitOutputFile(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := clientWithResponseBodyLimit(t, 4)
-	require.NoError(t, err)
+	client := getClient(t, 0, time.Second)
 	path := filepath.Join(t.TempDir(), "download")
-	request := client.NewRequest().WithUrl(server.URL).WithOutputFile(path)
+	request := client.NewRequest().WithUrl(server.URL).WithResponseBodyLimit(4).WithOutputFile(path)
 	response, err := client.Get(t.Context(), request)
 	require.NoError(t, err)
 	assertLimitedResponse(t, response, netHttp.StatusOK, "", false)

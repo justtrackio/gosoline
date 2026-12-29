@@ -16,7 +16,8 @@ import (
 type Request struct {
 	errs              error
 	outputFile        *string
-	responseBodyLimit *int64
+	responseBodyLimit int64
+	canLimitBody      bool
 	queryParams       url.Values
 	restyRequest      *resty.Request
 	url               *url.URL
@@ -35,12 +36,13 @@ func NewRequest(client Client) *Request {
 
 	if r.instance == nil {
 		r.instance = resty.New()
-		installResponseBodyLimit(r.instance)
+		installResponseBodyLimit(r.instance.GetClient())
 	}
 
 	if client == nil {
 		return &Request{
 			restyRequest: r.instance.NewRequest(),
+			canLimitBody: true,
 			url:          &url.URL{},
 			queryParams:  url.Values{},
 		}
@@ -159,7 +161,7 @@ func (r *Request) WithMultipartFormData(params url.Values) *Request {
 	return r
 }
 
-// WithResponseBodyLimit overrides the client's in-memory limit in decoded bytes.
+// WithResponseBodyLimit bounds this request's in-memory response in decoded bytes.
 // Zero disables the limit. Oversized responses retain their status and set
 // BodyTruncated instead of returning an error. File downloads are unaffected.
 func (r *Request) WithResponseBodyLimit(limit int64) *Request {
@@ -169,7 +171,7 @@ func (r *Request) WithResponseBodyLimit(limit int64) *Request {
 		return r
 	}
 
-	r.responseBodyLimit = &limit
+	r.responseBodyLimit = limit
 
 	return r
 }
@@ -227,6 +229,11 @@ func (r *Request) GetError() error {
 func (r *Request) build() (*resty.Request, string, error) {
 	if r.errs != nil {
 		return nil, "", r.errs
+	}
+
+	// Resty executes on the client that created this request.
+	if r.responseBodyLimit > 0 && r.outputFile == nil && !r.canLimitBody {
+		return nil, "", errors.New("request transport does not support response body limits")
 	}
 
 	return r.restyRequest, r.GetUrl(), nil

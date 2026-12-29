@@ -99,7 +99,7 @@ type client struct {
 	forwardTraceId    bool
 	redirectValidator func(request *http.Request) bool
 	requestTimeout    time.Duration
-	responseBodyLimit int64
+	canLimitBody      bool
 	transport         *http.Transport
 	urlValidator      UrlValidator
 }
@@ -108,7 +108,6 @@ type Settings struct {
 	DisableCookies         bool                   `cfg:"disable_cookies" default:"false"`
 	FollowRedirects        bool                   `cfg:"follow_redirects" default:"true"`
 	RequestTimeout         time.Duration          `cfg:"request_timeout" default:"30s"`
-	ResponseBodyLimit      int64                  `cfg:"response_body_limit" default:"0" validate:"min=0"`
 	RetryCount             int                    `cfg:"retry_count" default:"5"`
 	RetryAfterSettings     RetryAfterSettings     `cfg:"retry_after"`
 	RetryMaxWaitTime       time.Duration          `cfg:"retry_max_wait_time" default:"2000ms"`
@@ -350,8 +349,6 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 		urlValidator,
 	)
 
-	client.responseBodyLimit = settings.ResponseBodyLimit
-
 	// Keep the underlying transport available to SetProxyUrl before tracing wraps it.
 	if settings.TracingSettings.Instrumentation.Enabled {
 		restyClient.SetTransport(tracer.HttpClient(restyClient.GetClient()).Transport)
@@ -500,12 +497,17 @@ func buildHttpClientWithInterfaces(
 	requestTimeout time.Duration,
 	urlValidator UrlValidator,
 ) *client {
+	var underlying *http.Client
+	if rc, ok := httpClient.(interface{ GetClient() *http.Client }); ok {
+		underlying = rc.GetClient()
+	}
 	var transport *http.Transport
-	if rc, ok := httpClient.(*resty.Client); ok {
-		transport = installResponseBodyLimit(rc)
+	if underlying != nil {
+		transport = installResponseBodyLimit(underlying)
 	}
 
 	return &client{
+		canLimitBody:   underlying != nil,
 		transport:      transport,
 		logger:         logger,
 		clock:          clock,
@@ -525,6 +527,7 @@ func (c *client) NewRequest() *Request {
 	return &Request{
 		queryParams:    netUrl.Values{},
 		restyRequest:   c.http.NewRequest(),
+		canLimitBody:   c.canLimitBody,
 		url:            &netUrl.URL{},
 		forwardTraceId: c.forwardTraceId,
 	}
@@ -742,12 +745,8 @@ func (c *client) validateUrl(ctx context.Context, rawUrl string) (context.Contex
 }
 
 func (c *client) prepareRequest(ctx context.Context, req *resty.Request, request *Request) {
-	limit := c.responseBodyLimit
-	if request.responseBodyLimit != nil {
-		limit = *request.responseBodyLimit
-	}
-	if limit > 0 && request.outputFile == nil {
-		ctx = context.WithValue(ctx, responseBodyLimitKey{}, limit)
+	if request.responseBodyLimit > 0 && request.outputFile == nil {
+		ctx = context.WithValue(ctx, responseBodyLimitKey{}, request.responseBodyLimit)
 	}
 	req.SetContext(ctx)
 	c.setDefaultHeaders(req)
