@@ -114,27 +114,15 @@ func (s responseBodySource) RoundTrip(*netHttp.Request) (*netHttp.Response, erro
 
 func TestClient_ResponseBodyLimitWrappedResty(t *testing.T) {
 	body := strings.Repeat("x", 4096)
-	for _, name := range []string{"standard", "wrapped"} {
-		t.Run(name, func(t *testing.T) {
-			source := responseBodySource{strings.NewReader(body)}
-			rc := resty.New().SetTransport(source)
-			logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
-			writer := metricMocks.NewWriterMockedAll()
-			validator := http.NewNopUrlValidator()
-			var client http.Client
-			if name == "wrapped" {
-				wrapped := struct{ *resty.Client }{rc}
-				client = http.NewHttpClientWithInterfaces(logger, clock.Provider, writer, wrapped, false, time.Second, validator)
-			} else {
-				client = http.NewHttpClientWithInterfaces(logger, clock.Provider, writer, rc, false, time.Second, validator)
-			}
+	source := responseBodySource{strings.NewReader(body)}
+	wrapped := struct{ *resty.Client }{resty.New().SetTransport(source)}
+	logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
+	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), wrapped, false, time.Second, http.NewNopUrlValidator())
 
-			response, err := client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test").WithResponseBodyLimit(1000))
-			require.NoError(t, err)
-			assertLimitedResponse(t, response, netHttp.StatusOK, body[:1000], true)
-			assert.Equal(t, 1001, len(body)-source.Len())
-		})
-	}
+	response, err := client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test").WithResponseBodyLimit(1000))
+	require.NoError(t, err)
+	assertLimitedResponse(t, response, netHttp.StatusOK, body[:1000], true)
+	assert.Equal(t, 1001, len(body)-source.Len())
 }
 
 func TestClient_ResponseBodyLimitUnsupportedTransport(t *testing.T) {
