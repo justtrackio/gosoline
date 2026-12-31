@@ -80,6 +80,7 @@ type RetryConditionFunc func(*Response, error) bool
 
 type Response struct {
 	Body            []byte
+	BodyTruncated   bool // Body contains only the requested prefix, not a complete payload.
 	Header          http.Header
 	Cookies         []*http.Cookie
 	StatusCode      int
@@ -98,6 +99,8 @@ type client struct {
 	forwardTraceId    bool
 	redirectValidator func(request *http.Request) bool
 	requestTimeout    time.Duration
+	canLimitBody      bool
+	transport         *http.Transport
 	urlValidator      UrlValidator
 }
 
@@ -326,7 +329,7 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 
 	clientOptions, dialerOptions, transportOptions := partitionOptions(options)
 
-	restyClient, err := newRestyClient(tracer, settings, dialerOptions, transportOptions)
+	restyClient, err := newRestyClient(settings, dialerOptions, transportOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create resty client: %w", err)
 	}
@@ -345,6 +348,11 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 		settings.RequestTimeout,
 		urlValidator,
 	)
+
+	// Keep the underlying transport available to SetProxyUrl before tracing wraps it.
+	if settings.TracingSettings.Instrumentation.Enabled {
+		restyClient.SetTransport(tracer.HttpClient(restyClient.GetClient()).Transport)
+	}
 
 	if settings.FollowRedirects {
 		restyClient.SetRedirectPolicy(
@@ -372,7 +380,6 @@ func newHttpClient(ctx context.Context, config cfg.Config, logger log.Logger, na
 }
 
 func newRestyClient(
-	tracer tracing.Instrumentor,
 	settings Settings,
 	dialerOptions []DialerOption,
 	transportOptions []TransportOption,
@@ -439,10 +446,6 @@ func newRestyClient(
 	httpClient.SetRetryResetReaders(settings.RetryResetReaders)
 	httpClient.SetTransport(transport)
 
-	if settings.TracingSettings.Instrumentation.Enabled {
-		httpClient.SetTransport(tracer.HttpClient(httpClient.GetClient()).Transport)
-	}
-
 	return httpClient, nil
 }
 
@@ -494,7 +497,18 @@ func buildHttpClientWithInterfaces(
 	requestTimeout time.Duration,
 	urlValidator UrlValidator,
 ) *client {
+	var underlying *http.Client
+	if rc, ok := httpClient.(interface{ GetClient() *http.Client }); ok {
+		underlying = rc.GetClient()
+	}
+	var transport *http.Transport
+	if underlying != nil {
+		transport = installResponseBodyLimit(underlying)
+	}
+
 	return &client{
+		canLimitBody:   underlying != nil,
+		transport:      transport,
 		logger:         logger,
 		clock:          clock,
 		defaultHeaders: make(headers),
@@ -513,6 +527,7 @@ func (c *client) NewRequest() *Request {
 	return &Request{
 		queryParams:    netUrl.Values{},
 		restyRequest:   c.http.NewRequest(),
+		canLimitBody:   c.canLimitBody,
 		url:            &netUrl.URL{},
 		forwardTraceId: c.forwardTraceId,
 	}
@@ -543,7 +558,20 @@ func (c *client) SetUserAgent(ua string) {
 }
 
 func (c *client) SetProxyUrl(p string) {
-	c.http.SetProxy(p)
+	proxy, err := netUrl.Parse(p)
+	if err != nil {
+		c.logger.Error(context.Background(), "invalid proxy URL")
+
+		return
+	}
+
+	// Resty's SetProxy only accepts an unwrapped *http.Transport.
+	if c.transport == nil {
+		c.http.SetProxy(p)
+
+		return
+	}
+	c.transport.Proxy = http.ProxyURL(proxy)
 }
 
 func (c *client) AddRetryCondition(f RetryConditionFunc) {
@@ -717,6 +745,9 @@ func (c *client) validateUrl(ctx context.Context, rawUrl string) (context.Contex
 }
 
 func (c *client) prepareRequest(ctx context.Context, req *resty.Request, request *Request) {
+	if request.responseBodyLimit > 0 && request.outputFile == nil {
+		ctx = context.WithValue(ctx, responseBodyLimitKey{}, request.responseBodyLimit)
+	}
 	req.SetContext(ctx)
 	c.setDefaultHeaders(req)
 	c.injectTraceId(ctx, req, request)
@@ -807,8 +838,16 @@ func buildResponse(resp *resty.Response, totalDuration *time.Duration) *Response
 		return nil
 	}
 
+	body := resp.Body()
+	limit := responseBodyLimit(resp.Request.Context())
+	truncated := limit > 0 && int64(len(body)) > limit
+	if truncated {
+		body = body[:limit:limit]
+	}
+
 	return &Response{
-		Body:            resp.Body(),
+		Body:            body,
+		BodyTruncated:   truncated,
 		Cookies:         resp.Cookies(),
 		Header:          resp.Header(),
 		RequestDuration: resp.Time(),
