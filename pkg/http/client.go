@@ -558,16 +558,16 @@ func (c *client) SetUserAgent(ua string) {
 }
 
 func (c *client) SetProxyUrl(p string) {
-	// Resty's SetProxy only accepts an unwrapped *http.Transport.
-	if c.transport == nil {
-		c.http.SetProxy(p)
+	proxy, err := netUrl.Parse(p)
+	if err != nil {
+		c.logger.Error(context.Background(), "invalid proxy URL")
 
 		return
 	}
 
-	proxy, err := netUrl.Parse(p)
-	if err != nil {
-		c.logger.Error(context.Background(), "invalid proxy URL: %w", err)
+	// Resty's SetProxy only accepts an unwrapped *http.Transport.
+	if c.transport == nil {
+		c.http.SetProxy(p)
 
 		return
 	}

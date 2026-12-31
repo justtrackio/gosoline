@@ -56,7 +56,7 @@ func (t responseBodyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 
 	limit := responseBodyLimit(req.Context())
-	if limit == 0 || limit == math.MaxInt64 || resp.Body == http.NoBody {
+	if limit == 0 || limit == math.MaxInt64 || resp.Body == nil || resp.Body == http.NoBody {
 		return resp, nil
 	}
 

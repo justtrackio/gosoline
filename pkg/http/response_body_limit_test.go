@@ -112,6 +112,22 @@ func (s responseBodySource) RoundTrip(*netHttp.Request) (*netHttp.Response, erro
 	}, nil
 }
 
+type noContentTransport struct{}
+
+func (noContentTransport) RoundTrip(*netHttp.Request) (*netHttp.Response, error) {
+	return &netHttp.Response{StatusCode: netHttp.StatusNoContent}, nil
+}
+
+func TestClient_ResponseBodyLimitNilBody(t *testing.T) {
+	rc := resty.New().SetTransport(noContentTransport{})
+	logger := logMocks.NewLoggerMock(logMocks.WithMockAll, logMocks.WithTestingT(t))
+	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), rc, false, time.Second, http.NewNopUrlValidator())
+
+	response, err := client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test").WithResponseBodyLimit(1000))
+	require.NoError(t, err)
+	assertLimitedResponse(t, response, netHttp.StatusNoContent, "", false)
+}
+
 func TestClient_ResponseBodyLimitWrappedResty(t *testing.T) {
 	body := strings.Repeat("x", 4096)
 	source := responseBodySource{strings.NewReader(body)}
@@ -143,6 +159,14 @@ func TestClient_ResponseBodyLimitUnsupportedTransport(t *testing.T) {
 	response, err = client.Get(t.Context(), client.NewRequest().WithUrl("https://example.test"))
 	require.NoError(t, err)
 	assertLimitedResponse(t, response, netHttp.StatusOK, "complete", false)
+}
+
+func TestClient_InvalidProxyDoesNotLogCredentials(t *testing.T) {
+	logger := logMocks.NewLoggerMock(logMocks.WithTestingT(t))
+	logger.EXPECT().Error(context.Background(), "invalid proxy URL").Once()
+	client := http.NewHttpClientWithInterfaces(logger, clock.Provider, metricMocks.NewWriterMockedAll(), resty.New(), false, time.Second, http.NewNopUrlValidator())
+
+	client.SetProxyUrl("http://user:secret@proxy.invalid:bad-port")
 }
 
 func TestClient_ResponseBodyLimitProxy(t *testing.T) {
